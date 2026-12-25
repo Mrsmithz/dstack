@@ -1,10 +1,10 @@
 # Existing Pi pstack: activation, costs, and reuse boundaries
 
-Research requested by [dstack issue #3](https://github.com/Mrsmithz/dstack/issues/3), in the context of [design issue #1](https://github.com/Mrsmithz/dstack/issues/1). Scope is the locally installed package, not a claim about every release.
+Research requested by [What does the existing Pi pstack port load and delegate?](https://github.com/Mrsmithz/dstack/issues/3), in the context of [Design dstack: budget-conscious engineering workflows for Pi and Herdr](https://github.com/Mrsmithz/dstack/issues/1). Scope is the locally installed package, not a claim about every release.
 
 ## Snapshot and evidence
 
-The inspected installation is `@casualjim/pi-pstack` **0.1.36**, Node `>=22`, MIT, repository metadata points to `https://github.com/casualjim/pi-mimir` ([installed `package.json`, lines 2–5, 22–23, 28–30](https://github.com/casualjim/pi-mimir/blob/main/packages/pi-pstack/package.json)). Package metadata advertises extension entry `./extensions/pstack` and skill root `./skills` (lines 32–38). Local primary sources were under `/home/mrsmithz/.pi/agent/npm/node_modules/@casualjim/pi-pstack/`; links below are upstream source paths and may move independently of this installed snapshot. Source-file line numbers refer to the inspected installation.
+The inspected installation is `@casualjim/pi-pstack` **0.1.36**, Node `>=22`, MIT, repository metadata points to `https://github.com/casualjim/pi-mimir` ([installed `package.json`, lines 2–5, 22–23, 28–30](https://github.com/casualjim/pi-mimir/blob/main/packages/pi-pstack/package.json)). Package metadata advertises extension entry `./extensions/pstack` and skill root `./skills` (lines 32–38). Local primary sources were under `~/.pi/agent/npm/node_modules/@casualjim/pi-pstack/`; links below are upstream source paths and may move independently of this installed snapshot. Source-file line numbers refer to the inspected installation.
 
 ## Activation and always-incurred work
 
@@ -15,14 +15,14 @@ The inspected installation is `@casualjim/pi-pstack` **0.1.36**, Node `>=22`, MI
 
 ## Conditional costs and loading
 
-- **Skills:** package metadata makes the whole `skills/` tree discoverable; it does not prove that every skill body is inserted into every model request. Individual skill content is conditional on host skill invocation/discovery policy. `poteto-mode` explicitly has `disable-model-invocation: true` (`skills/poteto-mode/SKILL.md:1–6`); its entrypoint invokes `/skill:poteto-mode` only through its command (`index.ts:106–122`). The extension's sticky mode state is persisted as custom session entries and restored from the branch (`index.ts:37–55`).
+- **Skills:** package metadata makes the whole `skills/` tree discoverable; it does not prove that every skill body is inserted into every model request. Individual skill content is conditional on host skill invocation/discovery policy. `poteto-mode` explicitly has `disable-model-invocation: true` (`skills/poteto-mode/SKILL.md:1–6`); the command sends `/skill:poteto-mode`, and the input hook also recognizes direct skill invocation (`index.ts:106–122`). The extension's sticky mode state is persisted as custom session entries and restored from the branch (`index.ts:37–55`).
 - **Poteto Mode:** once enabled, every `before_agent_start` adds the mode instruction and absolute skill path; the skill itself directs selection of playbooks and leaf principles as needed (`index.ts:65–68`; skill `SKILL.md`). Playbooks/principles are conditional guidance, not all automatically appended by this extension.
 - **Ask routing:** when UI exists, the entrypoint can add a short instruction naming the preferred active ask tool (`index.ts:61–64`). `interaction.ts` detects available tools and only calls one when confirmation/selection is needed; it supports OMP `ask` and Pi `ask_user`/`ask_user_question`, falling back to native UI (`interaction.ts:23–30,53–91`).
 - **Delegation:** no pstack subagent tool is installed. Bundled agent role definitions are exposed to pi-herdr-agents; delegation cost is incurred only when the user/agent invokes that host's subagent (`README.md:16–28,30–40`).
 
 ## What an independent dstack can learn
 
-The useful transferable patterns are small lifecycle hooks with a zero/near-zero default prompt delta, explicit opt-in sticky mode, mode state stored in session history, discoverable role-pack registration rather than copied host config, host-aware interaction adapters, and safety checks gated at the actual external-action boundary. For dstack, these are design patterns only: issue #1 explicitly calls for independent implementation and principles rather than a runtime dependency.
+The useful transferable patterns are small lifecycle hooks with a zero/near-zero default prompt delta, explicit opt-in sticky mode, mode state stored in session history, discoverable role-pack registration rather than copied host config, host-aware interaction adapters, and safety checks gated at the actual external-action boundary. For dstack, these are design patterns only: the design map explicitly calls for independent implementation and principles rather than a runtime dependency.
 
 Do not assume the installed extension is cost-free: its handlers/config read still run, guard handling is registered by default, and enabled mode changes each agent-start prompt. Avoid claiming token/latency amounts; source inspection establishes behavior, not measured cost.
 
