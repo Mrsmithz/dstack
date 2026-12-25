@@ -1,6 +1,6 @@
 # Native Herdr execution backend research
 
-**Scope:** GitHub issues [#5](https://github.com/Mrsmithz/dstack/issues/5) and parent [#1](https://github.com/Mrsmithz/dstack/issues/1). Snapshot researched 2026-12-25: installed Herdr CLI **0.9.5**, Pi **1.11.0**, and `pi-herdr-agents` installed locally (its package version is not asserted here). This compares capabilities; it does not recommend a backend.
+**Scope:** [What would a minimal native Herdr execution backend require?](https://github.com/Mrsmithz/dstack/issues/5) and [Design dstack: budget-conscious engineering workflows for Pi and Herdr](https://github.com/Mrsmithz/dstack/issues/1). Snapshot researched 2026-12-25: installed Herdr CLI **0.9.5**, Pi **1.11.0**, and `pi-herdr-agents` **3.12.1**. This compares capabilities; it does not recommend a backend.
 
 ## Findings
 
