@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+import type { Task } from '../../src/task.ts';
+
+const root = process.env.XDG_RUNTIME_DIR!;
+assert.match(root, /^(?:\/private)?\/tmp\/dstack-test\.[a-zA-Z0-9]+$/);
+assert.equal(process.env.HERDR_SOCKET_PATH, join(root, 'herdr.sock'));
+const cwd = join(root, 'repo');
+const agentDir = join(root, 'home/.pi/agent');
+assert.equal(process.env.PI_CODING_AGENT_DIR, agentDir);
+
+async function until(check: () => boolean, state: () => unknown) {
+  for (let i = 0; i < 400; i++) {
+    if (check()) return;
+    await delay(25);
+  }
+  assert.fail(JSON.stringify(state()));
+}
+
+test('Pi dispatches a pinned read-only review to Lite, then accepts its delivered evidence once', async t => {
+  const server = spawn('herdr', ['server'], { cwd, stdio: 'ignore', env: {
+    ...process.env, NODE_OPTIONS: `--import=${new URL('provider.ts', import.meta.url).href}`,
+  } });
+  const exited = once(server, 'exit');
+  t.after(async () => { server.kill(); await exited; });
+  await until(() => existsSync(process.env.HERDR_SOCKET_PATH!), () => server.exitCode);
+  const workspace = execFileSync('herdr', ['workspace', 'create', '--label', 'Parent', '--cwd', cwd, '--focus']);
+  process.env.HERDR_PANE_ID = JSON.parse(workspace.toString()).result.root_pane.pane_id;
+  const model = { api: 'openai-completions', provider: 'fixture', id: 'parent', name: 'Parent',
+    baseUrl: 'https://fixture.invalid/v1', reasoning: true, input: ['text' as const],
+    contextWindow: 65536, maxTokens: 1024, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+  writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { fixture: { baseUrl: model.baseUrl,
+    apiKey: 'synthetic-key', api: model.api, models: [model, { ...model, id: 'child', name: 'Child' }] } } }));
+  writeFileSync(join(agentDir, 'dstack/config.json'), JSON.stringify({ models: { roles: { reviewer: ['missing', 'fixture/child'] } } }));
+  const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } }, { projectTrusted: true });
+  const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noSkills: true, noPromptTemplates: true,
+    noThemes: true, noContextFiles: true, additionalExtensionPaths: [process.cwd(), process.env.DSTACK_TEST_HOST!] });
+  await loader.reload();
+  assert.deepEqual(loader.getExtensions().errors, []);
+  const sessionManager = SessionManager.inMemory(cwd);
+  const { session } = await createAgentSession({ cwd, agentDir, model, resourceLoader: loader, settingsManager, sessionManager });
+  t.after(() => session.dispose());
+  const errors: unknown[] = [];
+  await session.bindExtensions({ onError: err => errors.push(err) });
+  const task = () => {
+    const entry = sessionManager.getBranch().findLast(e => e.type === 'custom' && e.customType === 'dstack.task.v1');
+    if (entry?.type === 'custom') return (entry.data as { task: Task }).task;
+  };
+  let calls = 0;
+  const results: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const body = await new Request(input, init).json();
+    assert.equal(body.model, 'parent');
+    const last = body.messages.at(-1);
+    if (last.role === 'tool') results.push(last.content);
+    const index = ++calls;
+    const name = index === 1 ? 'dstack_delegate' : index === 3 ? 'dstack_step' : undefined;
+    const args = index === 1 ? { role: 'reviewer', task: 'Review the fixture.', thinking: 'medium' } :
+      { accept: task()?.assignments[0]?.executionId, evidence: 'No findings in fixture.', outcome: 'done' };
+    const delta = name ? { tool_calls: [{ index: 0, id: `call_${index}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] } : { content: 'ok' };
+    const event = { choices: [{ index: 0, delta, finish_reason: name ? 'tool_calls' : 'stop' }] };
+    return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+  });
+  await session.prompt('/dstack review fixture with independent review');
+  await until(() => calls >= 4 && !session.isStreaming, () => ({ calls, errors, results, task: task() }));
+  assert.deepEqual(errors, []);
+  assert.equal(task()?.outcome, 'done', JSON.stringify({ results, task: task() }));
+  assert.equal(task()?.assignments[0]?.accepted, true);
+  assert.match(task()!.routing.join(), /missing: not in catalog/);
+  const child = JSON.parse(readFileSync(join(root, 'child.json'), 'utf8'));
+  assert.equal(child.url, 'https://fixture.invalid/v1/chat/completions');
+  assert.equal(child.model, 'child');
+  assert.equal(child.thinking, 'medium');
+  assert.ok(child.tools.includes('read'));
+  assert.ok(child.tools.every((tool: string) => ['read', 'grep', 'ls', 'find', 'agent_notify', 'agent_ping'].includes(tool)));
+  await session.reload();
+  assert.equal(calls, 4);
+  assert.equal(session.messages.filter(m => m.role === 'custom' && m.customType === 'pi-herdr-agents-lite').length, 1);
+});

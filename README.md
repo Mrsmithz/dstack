@@ -1,0 +1,73 @@
+# dstack
+
+A Pi extension for engineering work. Run a task on your current model, move between workflows as needed, and delegate only when a separate context helps. Direct work needs no Herdr installation.
+
+## Try it locally
+
+Use Node 24.19.0 and Pi 1.11.0. From this checkout:
+
+```sh
+corepack pnpm install --frozen-lockfile
+pi -e ./src/extension.ts
+```
+
+```text
+/dstack why is login slow?
+/dstack review the authentication changes
+/dstack fix a timeout and add a regression test
+/dstack status
+/dstack on
+/dstack off
+```
+
+`/dstack <task>` applies to one task. Name a workflow first to select it explicitly: `investigate`, `diagnose`, `implement`, `refactor`, `review`, `verify`, `plan` or `optimize`. Otherwise the opening verb selects a workflow without a classification request. Ambiguous requests start with read-only investigation. `on` and `off` override activation for this session. `status` reports task progress, blockers, the parent model, candidate lists, selections and fallback reasons.
+
+### Workflows and recovery
+
+During a task Pi receives the [baseline](principles/baseline.md) and only the current [workflow](workflows/). The parent uses `dstack_step` to transition, record milestones, request a decision, assess a report or record an outcome. Recorded `done` requires evidence, cleared outstanding checks, assessed child work and any required independent review. Simple tasks can finish with a short answer. The extension does not judge the truth of evidence or rewrite the model’s prose.
+
+- Answer a pending decision with `yes` or `continue` to approve, or `no` to decline. An answer applies to one proposal. A workflow transition alone cannot grant additional tool permissions.
+- `retry` resumes a paused task. To revisit an earlier checkpoint on the current Pi branch, use `/dstack resume <exact original task text>`. Checkpoints include the objective, workflow, approvals, progress, outstanding checks and assignment references. Changes to tracked files, routing or Pi tools trigger reassessment. The parent must still check assumptions outside those snapshots.
+- `stop` requests cancellation and preserves changes. Escape interrupts the run and requests interruption of outstanding work. Neither proves the child has exited. No automatic retry, merge, rollback or worktree cleanup.
+
+Investigate, Review and Plan allow `read`, `grep`, `find` and `ls`. Verify and Diagnose also allow `bash`. Change workflows and requests starting with `fix` additionally allow `edit` and `write`. These are Pi tool checks, **not a sandbox**. Shell commands can modify files, and a worker’s declared paths coordinate ownership rather than confining filesystem access. Use only trusted projects and tools.
+
+## Configure
+
+Run `/setup-dstack` for guided setup with the current parent. It can inspect catalog metadata, not credentials. The parent can recommend economical, balanced, quality-first or custom lists. Review the before/after settings, request adjustments or type `cancel`. Only a direct `yes` or `continue` after a preview saves it. Setup refuses to overwrite settings changed since the preview began.
+
+Alternatively edit `~/.pi/agent/dstack/config.json` directly. Example IDs below are placeholders:
+
+```json
+{
+  "activation": "manual",
+  "maxConcurrentAgents": 3,
+  "models": {
+    "workflows": { "implement": ["provider/model-a", "provider/model-b"] },
+    "roles": { "reviewer": ["provider/model-c"] }
+  }
+}
+```
+
+Run `/reload` after changing settings or guidance. Missing settings default to manual activation, three concurrent agents and no model lists. Set `activation` to `session` to enable new sessions automatically or `maxConcurrentAgents` to `0` to disable delegation. Invalid configuration disables dstack, not ordinary Pi.
+
+Lists contain one to three unique exact IDs. A short ID must be unambiguous. Role lists **replace** workflow lists. Without either list the parent chooses an economical model explicitly. The first eligible configured model wins. Only confirmed unavailability before dispatch permits automatic fallback. Escalation within a list and direct takeover after configured delegation fails require approval. Required independent review cannot be replaced by self-review. Configured credentials are not proof of provider access. There are no paid discovery probes or automatic parent model changes.
+
+## Optional delegation on Linux and macOS
+
+Install [pi-herdr-agents-lite](https://github.com/Mrsmithz/pi-herdr-agents-lite) separately (`pi install npm:pi-herdr-agents-lite@0.2.0`). Run Pi inside a trusted Legacy Herdr pane (tested with 0.9.5). macOS support is experimental and requires Lite 0.2.0 or later. Lite API v1 currently supports `openai-completions` and `openai-codex-responses`. Herdr Core is not supported. An unavailable host blocks delegation, not unrelated direct work.
+
+- `dstack_delegate` requests an exact physical model, supported thinking level and explicit enabled Pi tools. Researchers and reviewers have no write or shell tools. Workers declare their write scope and must request shell access separately. Parallel writers require disjoint scopes and separate managed branches.
+- Pending, running and uncertain executions retain capacity and write ownership. `dstack_control` retrieves paged results, interrupts, cancels or explicitly resumes the latest eligible execution. A resume rechecks the original permissions and model. A model or request-policy mismatch rejects the result and suspends delegation for the session.
+- Lite delivers reports automatically. The parent inspects evidence before acceptance and verifies integrated changes. Use Lite for pane monitoring and explicitly authorized worktree removal.
+
+## Verify
+
+```sh
+corepack pnpm check
+corepack pnpm test
+# Optional: Linux or macOS, Legacy Herdr and a local Lite installation
+DSTACK_TEST_HOST=/absolute/path/to/pi-herdr-agents-lite corepack pnpm test:herdr
+```
+
+The default tests use temporary directories, the Pi SDK and fake providers. The integration test uses a private Herdr server and scripted parent and child providers. Linux also uses an isolated network namespace. macOS runs without OS-level network isolation because `sandbox-exec` blocks process identification. Neither suite requires real credentials.
