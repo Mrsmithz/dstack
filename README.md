@@ -1,6 +1,6 @@
 # dstack
 
-A Pi extension for scoped engineering work. This first version runs directly on the developer’s current Pi model. It does not require Herdr or launch subagents.
+A Pi extension for engineering work. Run a task on your current model, move between workflows as needed, and delegate only when a separate context helps. Direct work needs no Herdr installation.
 
 ## Try it locally
 
@@ -14,27 +14,60 @@ pi -e ./src/extension.ts
 ```text
 /dstack why is login slow?
 /dstack review the authentication changes
-/dstack implement a timeout regression test
+/dstack fix a timeout and add a regression test
 /dstack status
 /dstack on
 /dstack off
 ```
 
-`/dstack <task>` applies to one Pi run. Name a workflow as the first word to select it explicitly: `investigate`, `diagnose`, `implement`, `refactor`, `review`, `verify`, `plan` or `optimize`. Otherwise dstack uses the opening verb, falling back to read-only investigation. There is no separate model call to classify a request.
+`/dstack <task>` applies to one task. Name a workflow first to select it explicitly: `investigate`, `diagnose`, `implement`, `refactor`, `review`, `verify`, `plan` or `optimize`. Otherwise the opening verb selects a workflow without a classification request. Ambiguous requests start with read-only investigation. `on` and `off` override activation for this session. `status` reports task progress, blockers, the parent model, candidate lists, selections and fallback reasons.
 
-`on` and `off` override activation in the current session. To start new sessions with dstack on, set `{"activation":"session"}` in `~/.pi/agent/dstack/config.json`. The default is `manual`. Run `/reload` after editing configuration or bundled guidance. Invalid settings disable dstack, not ordinary Pi.
+### Workflows and recovery
 
-## Current limits
+During a task Pi receives the [baseline](principles/baseline.md) and only the current [workflow](workflows/). The parent uses `dstack_step` to transition, record milestones, request a decision, assess a report or record an outcome. Recorded `done` requires evidence, cleared outstanding checks, assessed child work and any required independent review. Simple tasks can finish with a short answer. The extension does not judge the truth of evidence or rewrite the model’s prose.
 
-- Investigate, Review and Plan allow only `read`, `grep`, `find` and `ls`. Verify and Diagnose also allow `bash`. Change workflows and requests starting with `fix` additionally allow `edit` and `write`. These are Pi tool-name checks, not a sandbox: shell commands can modify files. Use only trusted tools and extensions.
-- Each active run gets the [baseline](principles/baseline.md) and one [workflow](workflows/). Session history records activation overrides, not yet task progress. Automatic workflow transitions, resumable approvals and evidence tracking are not implemented.
-- Model lists and `maxConcurrentAgents` are validated, but delegation and `/setup-dstack` are not available yet. `/dstack status` shows candidates, not provider availability.
+- Answer a pending decision with `yes` or `continue` to approve, or `no` to decline. An answer applies to one proposal. A workflow transition alone cannot grant additional tool permissions.
+- `retry` resumes a paused task. To revisit an earlier checkpoint on the current Pi branch, use `/dstack resume <exact original task text>`. Checkpoints include the objective, workflow, approvals, progress, outstanding checks and assignment references. Changes to tracked files, routing or Pi tools trigger reassessment. The parent must still check assumptions outside those snapshots.
+- `stop` requests cancellation and preserves changes. Escape interrupts the run and requests interruption of outstanding work. Neither proves the child has exited. No automatic retry, merge, rollback or worktree cleanup.
+
+Investigate, Review and Plan allow `read`, `grep`, `find` and `ls`. Verify and Diagnose also allow `bash`. Change workflows and requests starting with `fix` additionally allow `edit` and `write`. These are Pi tool checks, **not a sandbox**. Shell commands can modify files, and a worker’s declared paths coordinate ownership rather than confining filesystem access. Use only trusted projects and tools.
+
+## Configure
+
+Run `/setup-dstack` for guided setup with the current parent. It can inspect catalog metadata, not credentials. The parent can recommend economical, balanced, quality-first or custom lists. Review the before/after settings, request adjustments or type `cancel`. Only a direct `yes` or `continue` after a preview saves it. Setup refuses to overwrite settings changed since the preview began.
+
+Alternatively edit `~/.pi/agent/dstack/config.json` directly. Example IDs below are placeholders:
+
+```json
+{
+  "activation": "manual",
+  "maxConcurrentAgents": 3,
+  "models": {
+    "workflows": { "implement": ["provider/model-a", "provider/model-b"] },
+    "roles": { "reviewer": ["provider/model-c"] }
+  }
+}
+```
+
+Run `/reload` after changing settings or guidance. Missing settings default to manual activation, three concurrent agents and no model lists. Set `activation` to `session` to enable new sessions automatically or `maxConcurrentAgents` to `0` to disable delegation. Invalid configuration disables dstack, not ordinary Pi.
+
+Lists contain one to three unique exact IDs. A short ID must be unambiguous. Role lists **replace** workflow lists. Without either list the parent chooses an economical model explicitly. The first eligible configured model wins. Only confirmed unavailability before dispatch permits automatic fallback. Escalation within a list and direct takeover after configured delegation fails require approval. Required independent review cannot be replaced by self-review. Configured credentials are not proof of provider access. There are no paid discovery probes or automatic parent model changes.
+
+## Optional Linux delegation
+
+Install [pi-herdr-agents-lite](https://github.com/Mrsmithz/pi-herdr-agents-lite) separately (`pi install npm:pi-herdr-agents-lite@0.1.0`). Run Pi inside a trusted Legacy Herdr 0.9.5 pane. Lite API v1 currently supports `openai-completions` and `openai-codex-responses`. macOS and Core are not enabled. An unavailable host blocks delegation, not unrelated direct work.
+
+- `dstack_delegate` requests an exact physical model, supported thinking level and explicit enabled Pi tools. Researchers and reviewers have no write or shell tools. Workers declare their write scope and must request shell access separately. Parallel writers require disjoint scopes and separate managed branches.
+- Pending, running and uncertain executions retain capacity and write ownership. `dstack_control` retrieves paged results, interrupts, cancels or explicitly resumes the latest eligible execution. A resume rechecks the original permissions and model. A model or request-policy mismatch rejects the result and suspends delegation for the session.
+- Lite delivers reports automatically. The parent inspects evidence before acceptance and verifies integrated changes. Use Lite for pane monitoring and explicitly authorized worktree removal.
 
 ## Verify
 
 ```sh
 corepack pnpm check
 corepack pnpm test
+# Optional: Linux with user/network namespaces, Legacy Herdr and a local Lite installation
+DSTACK_TEST_HOST=/absolute/path/to/pi-herdr-agents-lite corepack pnpm test:herdr
 ```
 
-Tests use temporary directories and a recording fake provider with the Pi SDK. They require no credentials or paid calls.
+The default tests use temporary directories, the Pi SDK and fake providers. The Linux integration test runs a private Herdr server and a scripted child in a network-isolated namespace. Neither suite requires real credentials.

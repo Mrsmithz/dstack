@@ -1,0 +1,67 @@
+import { getSupportedThinkingLevels, type ModelThinkingLevel } from '@earendil-works/pi-ai';
+import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { Config } from './config.ts';
+
+export type Registry = Pick<ExtensionContext['modelRegistry'], 'getAll' | 'hasConfiguredAuth'>;
+type Model = ReturnType<Registry['getAll']>[number];
+const full = (m: Model) => `${m.provider}/${m.id}`;
+
+function lookup(all: Model[], name: string) {
+  const matches = all.filter(m => (name.includes('/') ? full(m) : m.id) === name);
+  if (matches.length > 1) throw Error(`Ambiguous model ${name}. Specify provider/model.`);
+  const model = matches[0];
+  if (model?.api === 'pi-virtual') throw Error('Virtual models cannot be pinned. Choose a physical model.');
+  return model;
+}
+
+export function validateLists(config: Config, registry: Registry) {
+  const lists = [...Object.values(config.models.roles), ...Object.values(config.models.workflows)];
+  if (!lists.length) return;
+  const all = registry.getAll();
+  for (const ids of lists) {
+    const resolved = ids.map(id => {
+      const model = lookup(all, id);
+      return model ? full(model) : id;
+    });
+    if (new Set(resolved).size !== ids.length) throw Error('Duplicate models after resolving short IDs.');
+  }
+}
+
+export function catalog(registry: Registry, filter = '', offset = 0) {
+  const models = registry.getAll().filter(m => m.api !== 'pi-virtual' && full(m).includes(filter));
+  const configured = models.filter(m => registry.hasConfiguredAuth(m));
+  const ordered = [...configured, ...models.filter(m => !registry.hasConfiguredAuth(m))];
+  return { total: ordered.length, configured: configured.length, offset,
+    models: ordered.slice(offset, offset + 25).map(m => ({ model: full(m), api: m.api,
+      configured: registry.hasConfiguredAuth(m), thinking: getSupportedThinkingLevels(m),
+      ...(m.cost.input > 0 && m.cost.output > 0 && { listedPerMillion: [m.cost.input, m.cost.output] }),
+    })) };
+}
+
+export function route(registry: Registry, configured: string[] | undefined, requested: string | undefined,
+  thinking: ModelThinkingLevel, apis: readonly string[], reasons: string[], approved?: string,
+  unavailable = new Map<string, string>()) {
+  if (!configured && !requested) throw Error('Choose an economical exact model from dstack_catalog. Unknown cost is not zero.');
+  const all = registry.getAll();
+  const choices = (configured ?? [requested!]).map(id => ({ id, model: lookup(all, id) }));
+  const target = requested ? lookup(all, requested) : undefined;
+  if (requested && !choices.some(c => c.id === requested || (target && c.model === target))) {
+    throw Error('Requested model is outside the configured list.');
+  }
+  for (const { id, model } of choices) {
+    const reason = model && unavailable.get(full(model));
+    if (!model || reason || !registry.hasConfiguredAuth(model)) {
+      reasons.push(`${id}: ${reason ?? (model ? 'missing authentication' : 'not in catalog')}`);
+      continue;
+    }
+    const selected = full(model);
+    if (target && model !== target && !unavailable.has(full(target)) && registry.hasConfiguredAuth(target)) {
+      if (approved !== full(target)) throw Error(`Approval required to move beyond ${selected} to ${full(target)}.`);
+      continue;
+    }
+    if (!apis.includes(model.api)) throw Error(`${selected}: unsupported host API.`);
+    if (!getSupportedThinkingLevels(model).includes(thinking)) throw Error(`${selected}: choose a supported thinking level.`);
+    return selected;
+  }
+  throw Error('No eligible model. Check authentication or /setup-dstack.');
+}

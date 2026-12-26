@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { parseConfig } from '../src/config.ts';
+import { conflicts, connect, dispatch, outstanding, reconcile, scopePath, stop, type Host, type Request } from '../src/delegation.ts';
+import { catalog, route, validateLists, type Registry } from '../src/routing.ts';
+import { setup } from '../src/setup.ts';
+import { advance, approve, permits, startTask } from '../src/task.ts';
+
+function model(id: string, provider = 'fixture', api = 'openai-completions'): ReturnType<Registry['getAll']>[number] {
+  return { provider, id, api, name: id, baseUrl: 'https://fixture.invalid', reasoning: false,
+    input: ['text'], contextWindow: 65536, maxTokens: 1024, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+}
+const registry: Registry = { getAll: () => [model('a'), model('b'), model('c'), model('locked'), model('c', 'other'),
+  model('virtual', 'fixture', 'pi-virtual')], hasConfiguredAuth: m => m.id !== 'locked' };
+const apis = ['openai-completions'];
+const tools = ['read', 'edit', 'write', 'find', 'grep', 'bash', 'ls'];
+const review: Request = { role: 'reviewer', thinking: 'off', task: 'Review changes.' };
+const worker: Request = { role: 'worker', thinking: 'off', task: 'Make changes.', scope: ['src'], branch: 'one' };
+const config = parseConfig({ models: { roles: { reviewer: ['a', 'b'], worker: ['b'] }, workflows: { implement: ['fixture/c'] } } });
+
+test('selection distinguishes eligibility, configuration errors and approved escalation', () => {
+  const reasons: string[] = [];
+  assert.equal(route(registry, ['missing', 'locked', 'b'], undefined, 'off', apis, reasons), 'fixture/b');
+  assert.deepEqual(reasons, ['missing: not in catalog', 'locked: missing authentication']);
+  assert.throws(() => route(registry, ['c', 'b'], undefined, 'off', apis, []), /Ambiguous/);
+  assert.throws(() => route(registry, ['virtual', 'b'], undefined, 'off', apis, []), /Virtual/);
+  assert.throws(() => route(registry, ['a'], 'b', 'off', apis, []), /outside/);
+  assert.throws(() => route(registry, ['a', 'b'], 'b', 'off', apis, []), /Approval/);
+  assert.equal(route(registry, ['a', 'b'], 'b', 'off', apis, [], 'fixture/b'), 'fixture/b');
+  assert.throws(() => route(registry, ['locked'], undefined, 'off', apis, []), /No eligible/);
+  assert.throws(() => route(registry, undefined, 'a', 'medium', apis, []), /thinking/);
+  assert.throws(() => route(registry, undefined, 'a', 'off', [], []), /unsupported/);
+  assert.throws(() => route(registry, undefined, undefined, 'off', apis, []), /economical/);
+  assert.equal(route(registry, undefined, 'other/c', 'off', apis, []), 'other/c');
+  assert.throws(() => validateLists(parseConfig({ models: { roles: { worker: ['a', 'fixture/a'] } } }), registry), /Duplicate/);
+  const discovered = catalog(registry);
+  assert.equal(discovered.total, 5);
+  assert.ok(discovered.models.every(m => !m.listedPerMillion && !m.model.includes('virtual')));
+});
+
+test('setup preserves unrelated choices, validates before preview and refuses stale or discarded edits', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dstack-setup-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'settings');
+  const original = { activation: 'session', models: { roles: { worker: ['a'] } } };
+  writeFileSync(file, JSON.stringify(original));
+  const wizard = setup(file);
+  assert.throws(() => wizard.preview('{"models":{"roles":{"reviewer":["c"]}}}', registry), /Ambiguous/);
+  wizard.preview('{"models":{"roles":{"reviewer":["b"]}}}', registry);
+  wizard.discard();
+  assert.throws(() => wizard.save(registry), /expired/);
+  wizard.preview('{"maxConcurrentAgents":0}', registry);
+  writeFileSync(file, '{}');
+  assert.throws(() => wizard.save(registry), /expired/);
+  assert.equal(readFileSync(file, 'utf8'), '{}');
+  writeFileSync(file, JSON.stringify(original));
+  const next = setup(file);
+  next.preview('{"models":{"roles":{"reviewer":["b"]}}}', registry);
+  next.save(registry);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { activation: 'session', models: { roles: { worker: ['a'], reviewer: ['b'] } } });
+  symlinkSync(tmpdir(), join(dir, 'escape'));
+  assert.throws(() => scopePath(dir, 'escape/path'), /checkout/);
+});
+
+test('approval is scoped and completion needs evidence and required independent review', () => {
+  const task = startTask('review changes', process.cwd());
+  assert.throws(() => advance(task, { workflow: 'implement' }), /approval/);
+  advance(task, { approval: 'Make the fix?', workflow: 'implement' });
+  assert.equal(permits(task, 'write'), false);
+  approve(task);
+  assert.equal(permits(task, 'write'), true);
+  assert.throws(() => approve(task));
+  advance(task, { workflow: 'verify', outstanding: 'smoke test' });
+  assert.equal(permits(task, 'write'), false);
+  assert.throws(() => advance(task, { outcome: 'done', evidence: 'compile OK' }), /outstanding/);
+  advance(task, { outstanding: '' });
+  assert.throws(() => advance(task, { outcome: 'done', evidence: ' ' }), /evidence/);
+  advance(task, { independentReview: true });
+  assert.throws(() => advance(task, { outcome: 'done', evidence: 'smoke OK' }), /review/);
+  task.takeover = 'reviewer';
+  assert.throws(() => advance(task, { approval: 'Self-review?', takeover: true }), /not permitted/);
+});
+
+function fixture(settings = config) {
+  const task = startTask('implement a feature', process.cwd());
+  const records: ReturnType<Host['result']>[] = [];
+  const launches: Parameters<Host['launch']>[0][] = [];
+  const stops: string[] = [];
+  const host: Host = {
+    apiVersion: 1, capabilities: () => ({ apis, platform: 'linux', backend: 'legacy-herdr',
+      features: ['modelPinning', 'thinkingEnforcement', 'notifications', 'resume', 'worktrees'] }),
+    list: () => records, result: id => records.find(r => r.executionId === id)!,
+    async launch(spec) {
+      launches.push(spec);
+      const record = { ...spec, state: 'running', assignmentId: `a${records.length}`, executionId: `e${records.length}` };
+      records.push(record);
+      return record;
+    },
+    async resume({ executionId }) {
+      const record = { ...host.result(executionId), state: 'running', outcome: undefined, executionId: `e${records.length}` };
+      records.push(record);
+      return record;
+    },
+    cancel: id => stops.push(`cancel ${id}`), interrupt: id => stops.push(`interrupt ${id}`),
+  };
+  const run = (request: Parameters<typeof dispatch>[5], enabled = tools) => dispatch(host,
+    { isProjectTrusted: () => true, modelRegistry: registry }, settings, [task], task, request, enabled, () => {});
+  return { host, records, stops, task, launches, run };
+}
+
+test('capability negotiation fails closed for missing and incompatible hosts', () => {
+  const { host } = fixture();
+  const pi = { events: { on: () => () => {}, emit(_name: string, data: unknown) {
+    (data as { respond(r: { api: Host }): void }).respond({ api: host });
+  } } };
+  assert.equal(connect(pi), host);
+  host.capabilities = () => ({ apis, platform: 'linux', backend: 'legacy-herdr', features: [] });
+  assert.throws(() => connect(pi), /enforcement/);
+  assert.throws(() => connect({ events: { ...pi.events, emit() {} } }), /Install/);
+});
+
+test('fallback only on confirmed non-start, no shell for reviewers, no implicit acceptance or double release', async () => {
+  const { host, task, run, records, launches } = fixture();
+  const launch = host.launch;
+  host.launch = async spec => {
+    if (spec.model === 'fixture/a') throw Object.assign(Error('secret'), { code: 'MISSING_AUTH' });
+    return launch(spec);
+  };
+  const child = await run({ ...review, shell: true });
+  assert.equal(child.model, 'fixture/b');
+  assert.deepEqual(launches[0]?.tools, ['read', 'grep', 'find', 'ls']);
+  assert.deepEqual(task.routing, ['reviewer: a: missing authentication']);
+  assert.equal(task.assignments.length, 1);
+  Object.assign(records[0]!, { state: 'finished', outcome: 'completed' });
+  let saves = 0;
+  for (let i = 0; i < 2; i++) reconcile(host, [task], () => saves++);
+  assert.equal(saves, 1);
+  assert.throws(() => advance(task, { outcome: 'done', evidence: 'compiles' }), /assess/);
+  advance(task, { independentReview: true, accept: child.executionId, outcome: 'done', evidence: 'Inspected diff and review.' });
+  assert.equal(task.outcome, 'done');
+});
+
+test('reserves before dispatch, and neither cancellation nor uncertain dispatch frees a slot', async () => {
+  const { host, run, task } = fixture();
+  const launch = Promise.withResolvers<never>();
+  host.launch = () => launch.promise;
+  const first = run(worker);
+  await assert.rejects(run(review), /pending/);
+  launch.reject(Error('do not echo sensitive error text'));
+  await assert.rejects(first, /Unconfirmed execution/);
+  assert.equal(outstanding([task]).length, 1);
+  assert.ok(conflicts(outstanding([task]), 'src/file'));
+  await assert.rejects(run(worker), /uncertain/);
+  const disabled = fixture(parseConfig({ maxConcurrentAgents: 0 }));
+  await assert.rejects(disabled.run(review), /disabled/);
+});
+
+test('parallel writers require independent worktrees, scopes and retained ownership through stop', async () => {
+  const { host, task, run, stops, records } = fixture();
+  await run(worker);
+  await assert.rejects(run({ ...worker, scope: ['other'], branch: undefined }), /worktrees/);
+  await assert.rejects(run({ ...worker, scope: ['src/subdir'], branch: 'two' }), /disjoint/);
+  await run({ ...worker, scope: ['other'], branch: 'two' });
+  await run(review);
+  stop(host, task.assignments[0]!, 'cancel');
+  await assert.rejects(run(review), /capacity/);
+  assert.deepEqual(stops, ['cancel e0']);
+  Object.assign(records[0]!, { state: 'finished', outcome: 'completed' });
+  reconcile(host, [task], () => {});
+  assert.equal(task.assignments[0]?.outcome, 'cancelled');
+  await assert.rejects(run({ resume: task.assignments[0]! }), /eligible/);
+  assert.equal(conflicts(outstanding([task]), 'src'), false);
+});
+
+test('interrupt permits explicit resume once, preserving permissions, mismatch rejects result and suspends launches', async () => {
+  const { host, task, run, records } = fixture();
+  await run(worker);
+  const prior = task.assignments[0]!;
+  stop(host, prior, 'interrupt');
+  Object.assign(records[0]!, { state: 'finished', outcome: 'interrupted' });
+  await assert.rejects(run({ resume: prior }, ['read']), /disabled/);
+  await run({ resume: prior });
+  await assert.rejects(run({ resume: prior }), /eligible/);
+  Object.assign(records[1]!, { state: 'finished', outcome: 'completed', observedModel: 'fixture/c' });
+  await assert.rejects(run(review), /suspended/);
+  assert.equal(task.assignments[1]?.outcome, 'rejected');
+  assert.throws(() => advance(task, { accept: 'e1', evidence: 'ignore mismatch' }), /Inspect/);
+});
