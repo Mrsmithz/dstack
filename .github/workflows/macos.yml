@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Mrsmithz/pi-herdr-agents-lite
-          ref: a74482bdd6f5be292b1ad8b980877c376b39c0e5 # 0.2.0
+          ref: 8b9feb2ea3e60c1db7a96dd7b4743a241295559e # 0.3.0
           path: lite
           persist-credentials: false
       - name: Verify one end-to-end delegation using the packed extension and scripted providers
@@ -50,6 +50,6 @@ jobs:
           cd lite
           corepack pnpm install --frozen-lockfile --ignore-scripts
           npm pack
-          npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts --legacy-peer-deps --no-audit --no-fund ./pi-herdr-agents-lite-0.2.0.tgz
+          npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts --legacy-peer-deps --no-audit --no-fund ./pi-herdr-agents-lite-0.3.0.tgz
           cd ..
           DSTACK_TEST_HOST="$RUNNER_TEMP/consumer/node_modules/pi-herdr-agents-lite" corepack pnpm test:herdr
