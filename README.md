@@ -53,9 +53,9 @@ Run `/reload` after changing settings or guidance. Missing settings default to m
 
 Lists contain one to three unique exact IDs. A short ID must be unambiguous. Role lists **replace** workflow lists. Without either list the parent chooses an economical model explicitly. The first eligible configured model wins. Only confirmed unavailability before dispatch permits automatic fallback. Escalation within a list and direct takeover after configured delegation fails require approval. Required independent review cannot be replaced by self-review. Configured credentials are not proof of provider access. There are no paid discovery probes or automatic parent model changes.
 
-## Optional Linux delegation
+## Optional delegation on Linux and macOS
 
-Install [pi-herdr-agents-lite](https://github.com/Mrsmithz/pi-herdr-agents-lite) separately (`pi install npm:pi-herdr-agents-lite@0.1.0`). Run Pi inside a trusted Legacy Herdr 0.9.5 pane. Lite API v1 currently supports `openai-completions` and `openai-codex-responses`. macOS and Core are not enabled. An unavailable host blocks delegation, not unrelated direct work.
+Install [pi-herdr-agents-lite](https://github.com/Mrsmithz/pi-herdr-agents-lite) separately (`pi install npm:pi-herdr-agents-lite@0.2.0`). Run Pi inside a trusted Legacy Herdr pane (tested with 0.9.5). macOS support is experimental and requires Lite 0.2.0 or later. Lite API v1 currently supports `openai-completions` and `openai-codex-responses`. Herdr Core is not supported. An unavailable host blocks delegation, not unrelated direct work.
 
 - `dstack_delegate` requests an exact physical model, supported thinking level and explicit enabled Pi tools. Researchers and reviewers have no write or shell tools. Workers declare their write scope and must request shell access separately. Parallel writers require disjoint scopes and separate managed branches.
 - Pending, running and uncertain executions retain capacity and write ownership. `dstack_control` retrieves paged results, interrupts, cancels or explicitly resumes the latest eligible execution. A resume rechecks the original permissions and model. A model or request-policy mismatch rejects the result and suspends delegation for the session.
@@ -66,8 +66,8 @@ Install [pi-herdr-agents-lite](https://github.com/Mrsmithz/pi-herdr-agents-lite)
 ```sh
 corepack pnpm check
 corepack pnpm test
-# Optional: Linux with user/network namespaces, Legacy Herdr and a local Lite installation
+# Optional: Linux or macOS, Legacy Herdr and a local Lite installation
 DSTACK_TEST_HOST=/absolute/path/to/pi-herdr-agents-lite corepack pnpm test:herdr
 ```
 
-The default tests use temporary directories, the Pi SDK and fake providers. The Linux integration test runs a private Herdr server and a scripted child in a network-isolated namespace. Neither suite requires real credentials.
+The default tests use temporary directories, the Pi SDK and fake providers. The integration test uses a private Herdr server and scripted parent and child providers. Linux also uses an isolated network namespace. macOS runs without OS-level network isolation because `sandbox-exec` blocks process identification. Neither suite requires real credentials.

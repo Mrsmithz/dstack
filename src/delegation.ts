@@ -29,8 +29,8 @@ export function connect(pi: Pick<ExtensionAPI, 'events'>) {
   const host = replies[0];
   if (!host || replies.length !== 1 || host.apiVersion !== 1) throw Error('Install or enable one compatible pi-herdr-agents-lite (API v1) and /reload.');
   const caps = host.capabilities();
-  if (caps.platform !== 'linux' || caps.backend !== 'legacy-herdr' || requires.some(f => !caps.features.includes(f))) {
-    throw Error('Delegation requires Linux Legacy Herdr with model and effort enforcement.');
+  if (!['linux', 'darwin'].includes(caps.platform) || caps.backend !== 'legacy-herdr' || requires.some(f => !caps.features.includes(f))) {
+    throw Error('Delegation requires Legacy Herdr on Linux or macOS with model and effort enforcement.');
   }
   return host;
 }
@@ -191,7 +191,7 @@ export async function dispatch(host: Host, ctx: { modelRegistry: Registry; isPro
         unavailable.set(model, code === 'MISSING_AUTH' ? 'missing authentication' : 'model unavailable');
         return dispatch(host, ctx, config, tasks, task, request, enabled, save, signal, unavailable);
       }
-      if (code === 'HERDR_UNAVAILABLE') throw Error('Run inside a Legacy Herdr 0.9.5 pane on Linux.');
+      if (code === 'HERDR_UNAVAILABLE') throw Error('Run inside a compatible Legacy Herdr pane on Linux or macOS.');
       throw Error(`Host refused dispatch: ${code}. Check configuration and permissions.`);
     }
     a.uncertain = true;

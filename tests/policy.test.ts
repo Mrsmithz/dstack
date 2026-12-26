@@ -117,8 +117,14 @@ test('capability negotiation fails closed for missing and incompatible hosts', (
     (data as { respond(r: { api: Host }): void }).respond({ api: host });
   } } };
   assert.equal(connect(pi), host);
-  host.capabilities = () => ({ apis, platform: 'linux', backend: 'legacy-herdr', features: [] });
-  assert.throws(() => connect(pi), /enforcement/);
+  const caps = host.capabilities();
+  host.capabilities = () => ({ ...caps, platform: 'darwin' });
+  assert.equal(connect(pi), host);
+  for (const unsupported of [{ platform: 'win32' }, { platform: 'darwin', backend: 'core' },
+    { platform: 'darwin', features: [] }, { features: [] }]) {
+    host.capabilities = () => ({ ...caps, ...unsupported });
+    assert.throws(() => connect(pi), /enforcement/);
+  }
   assert.throws(() => connect({ events: { ...pi.events, emit() {} } }), /Install/);
 });
 

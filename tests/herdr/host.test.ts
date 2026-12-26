@@ -9,7 +9,7 @@ import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsMana
 import type { Task } from '../../src/task.ts';
 
 const root = process.env.XDG_RUNTIME_DIR!;
-assert.match(root, /^\/tmp\/dstack-test\.[a-zA-Z0-9]+$/);
+assert.match(root, /^(?:\/private)?\/tmp\/dstack-test\.[a-zA-Z0-9]+$/);
 assert.equal(process.env.HERDR_SOCKET_PATH, join(root, 'herdr.sock'));
 const cwd = join(root, 'repo');
 const agentDir = join(root, 'home/.pi/agent');
