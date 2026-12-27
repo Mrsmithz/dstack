@@ -19,12 +19,18 @@ export function startTask(objective: string, cwd: string): Task {
   const workflow = selectWorkflow(objective);
   return { id: randomUUID(), objective, workflow, scope: /^fix\s/i.test(objective) ? 'implement' : workflow,
     cwd, progress: '', outstanding: '', files: {}, assignments: [], routing: [],
-    independent: /\b(?:independent|second[- ]party)\s+(?:code\s+)?review\b/i.test(objective) };
+    independent: /\b(?:independent|second[- ]party)\s+(?:dstack\s+)?(?:code\s+)?review(?:er)?\b/i.test(objective) };
 }
 
 const levels: Record<Workflow, number> = {
   investigate: 0, plan: 0, review: 0, verify: 1, diagnose: 1, implement: 2, optimize: 2, refactor: 2,
 };
+
+export function verificationHint(task: Task) {
+  if (levels[task.scope] >= levels.verify && levels[task.workflow] < levels.verify && !task.pending && !task.outcome && !task.takeover) {
+    return 'For authorized tests, call dstack_step with workflow "verify" before bash. No new approval needed.';
+  }
+}
 
 export function permits(task: Task, tool: string) {
   if (task.pending || task.outcome || task.takeover) return false;

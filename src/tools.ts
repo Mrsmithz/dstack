@@ -20,6 +20,11 @@ const delegate = Type.Object({ role: choice(roles), task: text, model: Type.Opti
 const control = Type.Object({ action: choice(['cancel', 'interrupt', 'resume', 'result'] as const), executionId: text,
   message: Type.Optional(text), offset: Type.Optional(Type.Integer({ minimum: 0 })) }, strict);
 
+export class AwaitDelivery {
+  readonly details: unknown;
+  constructor(details: unknown) { this.details = details; }
+}
+
 type Handler<T extends TSchema> = (input: Static<T>, ctx: ExtensionToolContext, signal?: AbortSignal) => unknown;
 export const taskTools = ['dstack_step', 'dstack_delegate', 'dstack_control', 'dstack_catalog'];
 export const setupTools = ['dstack_preview', 'dstack_catalog'];
@@ -30,13 +35,14 @@ export function register(pi: ExtensionAPI, handlers: { step: Handler<typeof step
     pi.registerTool({ name, label: name, description, parameters, exposure: 'model-only', defaultActive: false,
       executionMode: 'sequential', async execute(_, request, signal, __, ctx) {
         if (!handlers.enabled(name)) throw Error('Not active.');
-        const details = await handler(request, ctx, signal);
-        return { content: [{ type: 'text', text: typeof details === 'string' ? details : JSON.stringify(details) }], details };
+        const result = await handler(request, ctx, signal);
+        const details = result instanceof AwaitDelivery ? result.details : result;
+        return { terminate: result instanceof AwaitDelivery, content: [{ type: 'text', text: typeof details === 'string' ? details : JSON.stringify(details) }], details };
       } });
   }
-  tool('dstack_step', 'Checkpoint progress, change workflow, request one approval and pause, or finish with evidence. Set outstanding to empty when verified. accept is an inspected execution ID. files tracks relevant paths for recovery.', step, handlers.step);
-  tool('dstack_delegate', 'Start a standalone assignment only when useful. Provide scope paths for workers; shell opt-in. Parallel writers need distinct branches. Omit model for configured routing. Never retry uncertain work.', delegate, handlers.delegate);
-  tool('dstack_control', 'Get a result page (use nextOffset), interrupt, cancel or explicitly resume a task execution after checking its effects. Resume preserves permissions. Cancellation is not rollback.', control, handlers.control);
+  tool('dstack_step', 'Checkpoint progress, change workflow, request one approval and pause, or finish with evidence. Set outstanding to empty when verified. To accept a completed report, set accept to its execution ID and evidence to your inspection findings. files tracks relevant paths for recovery.', step, handlers.step);
+  tool('dstack_delegate', 'Start a standalone assignment only when useful. Provide scope paths for workers; shell opt-in. Dispatch ends the turn for automatic delivery; batch independent assignments together. Parallel writers need distinct branches. Omit model for configured routing. Never retry uncertain work.', delegate, handlers.delegate);
+  tool('dstack_control', 'Read a completed report page (use nextOffset, never poll), interrupt, cancel or explicitly resume a task execution after checking its effects. Resume preserves permissions. Cancellation is not rollback.', control, handlers.control);
   tool('dstack_catalog', 'Discover exact physical model IDs by substring and offset. Configured auth does not prove access.',
     Type.Object({ filter: Type.Optional(Type.String()), offset: Type.Optional(Type.Integer({ minimum: 0 })) }, strict),
     ({ filter, offset }, ctx) => catalog(ctx.modelRegistry, filter, offset));

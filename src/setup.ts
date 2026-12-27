@@ -29,7 +29,7 @@ export function setup(file: string) {
   const current: unknown = JSON.parse(original || '{}');
   let proposal: string | undefined;
   return {
-    prompt: `Configure dstack only. Current settings: ${JSON.stringify(current)}. Ask preferences. Offer economical, balanced, quality-first or custom choices as editable explicit lists. Inspect dstack_catalog; configured auth is not proof of access. Do not invent prices. Prefer exact provider/model names supported by the host (openai-completions, openai-codex-responses). Use dstack_preview with a JSON merge patch; preserve unrelated settings. Show changes and ask the developer to type yes to save, or cancel. Only the developer can save.`,
+    prompt: `Configure dstack only. Current settings: ${JSON.stringify(current)}. Ask preferences. Offer economical, balanced, quality-first or custom choices as editable explicit lists. Inspect dstack_catalog; configured auth is not proof of access. Do not invent prices. Prefer exact provider/model names supported by the installed host. Lite 0.2.0 supports openai-completions and openai-codex-responses; Lite 0.3.0 adds openai-responses. Use dstack_preview with a JSON merge patch; preserve unrelated settings. Show changes and ask the developer to type yes to save, or cancel. Only the developer can save.`,
     pending: () => !!proposal,
     discard() { proposal = undefined; },
     preview(json: string, registry: Registry) {

@@ -1,10 +1,15 @@
 {
-  "name": "dstack",
-  "private": true,
+  "name": "@mrsmithz/dstack",
+  "version": "0.1.0",
+  "description": "Engineering workflows for Pi with optional model-routed delegation through Legacy Herdr.",
+  "keywords": ["pi-package", "herdr"],
+  "repository": "github:Mrsmithz/dstack",
+  "publishConfig": { "access": "public" },
+  "files": ["dist", "principles", "workflows"],
   "type": "module",
   "pi": {
     "extensions": [
-      "./src/extension.ts"
+      "./dist/extension.js"
     ]
   },
   "packageManager": "pnpm@10.28.2",
@@ -12,6 +17,8 @@
     "node": ">=24.19.0"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
     "check": "tsc --noEmit",
     "test": "node --test tests/*.test.ts",
     "test:herdr": "bash tests/herdr/offline.sh"

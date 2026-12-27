@@ -2,9 +2,16 @@
 
 A Pi extension for engineering work. Run a task on your current model, move between workflows as needed, and delegate only when a separate context helps. Direct work needs no Herdr installation.
 
-## Try it locally
+## Install
 
-Use Node 24.19.0 and Pi 1.11.0. From this checkout:
+Tested with Node 24.19.0 and Pi 1.11.0. Install the package and start Pi:
+
+```sh
+pi install npm:@mrsmithz/dstack
+pi
+```
+
+Or try it from this checkout without installing the package:
 
 ```sh
 corepack pnpm install --frozen-lockfile
@@ -55,11 +62,11 @@ Lists contain one to three unique exact IDs. A short ID must be unambiguous. Rol
 
 ## Optional delegation on Linux and macOS
 
-Install [pi-herdr-agents-lite](https://github.com/Mrsmithz/pi-herdr-agents-lite) separately (`pi install npm:pi-herdr-agents-lite@0.2.0`). Run Pi inside a trusted Legacy Herdr pane (tested with 0.9.5). macOS support is experimental and requires Lite 0.2.0 or later. Lite API v1 currently supports `openai-completions` and `openai-codex-responses`. Herdr Core is not supported. An unavailable host blocks delegation, not unrelated direct work.
+Install [pi-herdr-agents-lite](https://github.com/Mrsmithz/pi-herdr-agents-lite) separately (`pi install npm:pi-herdr-agents-lite@0.4.2`). Run Pi inside a trusted Legacy Herdr pane (tested with 0.9.5). macOS support is experimental and requires Lite 0.2.0 or later. Lite 0.2.0 supports `openai-completions` and `openai-codex-responses`. For `github-copilot/gpt-6-luna` and other `openai-responses` models, use Lite 0.3.0 or later. Choose an explicit supported effort such as `low` for Copilot GPT-6-Luna. Herdr Core is not supported. An unavailable host blocks delegation, not unrelated direct work.
 
 - `dstack_delegate` requests an exact physical model, supported thinking level and explicit enabled Pi tools. Researchers and reviewers have no write or shell tools. Workers declare their write scope and must request shell access separately. Parallel writers require disjoint scopes and separate managed branches.
 - Pending, running and uncertain executions retain capacity and write ownership. `dstack_control` retrieves paged results, interrupts, cancels or explicitly resumes the latest eligible execution. A resume rechecks the original permissions and model. A model or request-policy mismatch rejects the result and suspends delegation for the session.
-- Lite delivers reports automatically. The parent inspects evidence before acceptance and verifies integrated changes. Use Lite for pane monitoring and explicitly authorized worktree removal.
+- Dispatching a batch of assignments pauses the parent until Lite delivers a report. No polling is needed. If the same batch includes other work, Pi can continue that turn. The parent inspects evidence before acceptance and verifies integrated changes. Use Lite for pane monitoring and explicitly authorized worktree removal.
 
 ## Verify
 

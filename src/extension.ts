@@ -6,8 +6,8 @@ import { readConfig, roles, type Config } from './config.ts';
 import { connect, conflicts, dispatch, outstanding, reconcile, scopePath, stop } from './delegation.ts';
 import { validateLists } from './routing.ts';
 import { setup } from './setup.ts';
-import { advance, approve, permits, revalidate, startTask, track, type Task } from './task.ts';
-import { register, setupTools, taskTools } from './tools.ts';
+import { advance, approve, permits, revalidate, startTask, track, verificationHint, type Task } from './task.ts';
+import { AwaitDelivery, register, setupTools, taskTools } from './tools.ts';
 import { guidance, selectWorkflow, workflows } from './workflows.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -18,11 +18,14 @@ const retry = /^(retry|resume|continue)$/i;
 const hostType = 'pi-herdr-agents-lite';
 
 function summary(task: Task) {
-  return [`Task: ${task.objective} · ${task.workflow}`, task.outcome && `Outcome: ${task.outcome}`,
+  return [`Task: ${task.objective} · workflow: ${task.workflow} · scope: ${task.scope}`, verificationHint(task), task.outcome && `Outcome: ${task.outcome}`,
     task.progress && `Completed: ${task.progress}`, task.outstanding && `Outstanding: ${task.outstanding}`,
     task.independent && 'Independent review required.', task.blocker,
     task.pending && `Awaiting approval: ${task.pending.question}`, task.approved && `Approved only: ${task.approved.question}`,
-    ...task.routing, ...task.assignments.slice(-5).map(a => `${a.role} selected: ${a.model} (${a.thinking}) · ${a.executionId ?? 'unconfirmed'}${a.accepted ? ' · accepted' : ''}`),
+    ...task.routing, ...task.assignments.slice(-5).map(a => {
+      const state = a.accepted ? 'accepted' : a.outcome === 'completed' ? 'completed, needs acceptance' : a.outcome;
+      return `${a.role} selected: ${a.model} (${a.thinking}) · ${a.executionId ?? 'unconfirmed'} · ${state ?? (a.uncertain ? 'uncertain' : 'pending')}`;
+    }),
   ].filter(Boolean).join('\n');
 }
 
@@ -293,7 +296,8 @@ export default function dstack(pi: ExtensionAPI) {
         return { block: true, reason: 'Worker owns this scope. Wait for confirmed termination.' };
       }
     }
-    return { block: true, reason: `dstack ${active?.workflow ?? 'setup'} does not permit ${name}.` };
+    const hint = active && !wizard && name === 'bash' && verificationHint(active);
+    return { block: true, reason: `dstack ${active?.workflow ?? 'setup'} does not permit ${name}.` + (hint ? ` ${hint}` : '') };
   });
 
   pi.on('tool_result', event => {
@@ -329,6 +333,7 @@ export default function dstack(pi: ExtensionAPI) {
       if (!a) throw Error('Unknown assignment for this task.');
       if (input.action === 'result') {
         if (a.outcome === 'rejected' || a.outcome === 'cancelled') throw Error('Result unavailable for acceptance.');
+        if (!a.outcome && !a.uncertain) return new AwaitDelivery('Still in progress. Wait for automatic delivery.');
         return { untrusted: connect(pi).result(input.executionId, { offset: input.offset }) };
       }
       if (input.action === 'resume') return launch({ resume: a, message: input.message }, ctx, signal);
@@ -343,7 +348,8 @@ export default function dstack(pi: ExtensionAPI) {
     const role = 'resume' in input ? input.resume.role : input.role;
     try {
       if (!config!.maxConcurrentAgents) throw Error('Delegation disabled by maxConcurrentAgents.');
-      return await dispatch(connect(pi), ctx, config!, [...tasks.values()], task, input, pi.getActiveTools(), save, signal);
+      const result = await dispatch(connect(pi), ctx, config!, [...tasks.values()], task, input, pi.getActiveTools(), save, signal);
+      return result.state === 'starting' || result.state === 'running' ? new AwaitDelivery(result) : result;
     } catch (error) {
       task.blocker = (error as Error).message;
       if (config!.candidates(role, task.workflow) && !outstanding([task]).length) task.takeover = role;

@@ -40,7 +40,7 @@ test('Pi dispatches a pinned read-only review to Lite, then accepts its delivere
   writeFileSync(join(agentDir, 'dstack/config.json'), JSON.stringify({ models: { roles: { reviewer: ['missing', 'fixture/child'] } } }));
   const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } }, { projectTrusted: true });
   const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noSkills: true, noPromptTemplates: true,
-    noThemes: true, noContextFiles: true, additionalExtensionPaths: [process.cwd(), process.env.DSTACK_TEST_HOST!] });
+    noThemes: true, noContextFiles: true, additionalExtensionPaths: [process.env.DSTACK_TEST_PACKAGE ?? join(process.cwd(), 'src/extension.ts'), process.env.DSTACK_TEST_HOST!] });
   await loader.reload();
   assert.deepEqual(loader.getExtensions().errors, []);
   const sessionManager = SessionManager.inMemory(cwd);
@@ -60,7 +60,8 @@ test('Pi dispatches a pinned read-only review to Lite, then accepts its delivere
     const last = body.messages.at(-1);
     if (last.role === 'tool') results.push(last.content);
     const index = ++calls;
-    const name = index === 1 ? 'dstack_delegate' : index === 3 ? 'dstack_step' : undefined;
+    const name = index === 1 ? 'dstack_delegate' : index === 2 ? 'dstack_step' : undefined;
+    if (index === 2) assert.ok(session.messages.some(m => m.role === 'custom' && m.customType === 'pi-herdr-agents-lite'));
     const args = index === 1 ? { role: 'reviewer', task: 'Review the fixture.', thinking: 'medium' } :
       { accept: task()?.assignments[0]?.executionId, evidence: 'No findings in fixture.', outcome: 'done' };
     const delta = name ? { tool_calls: [{ index: 0, id: `call_${index}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] } : { content: 'ok' };
@@ -68,7 +69,7 @@ test('Pi dispatches a pinned read-only review to Lite, then accepts its delivere
     return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
   });
   await session.prompt('/dstack review fixture with independent review');
-  await until(() => calls >= 4 && !session.isStreaming, () => ({ calls, errors, results, task: task() }));
+  await until(() => calls >= 3 && !session.isStreaming, () => ({ calls, errors, results, task: task() }));
   assert.deepEqual(errors, []);
   assert.equal(task()?.outcome, 'done', JSON.stringify({ results, task: task() }));
   assert.equal(task()?.assignments[0]?.accepted, true);
@@ -80,6 +81,6 @@ test('Pi dispatches a pinned read-only review to Lite, then accepts its delivere
   assert.ok(child.tools.includes('read'));
   assert.ok(child.tools.every((tool: string) => ['read', 'grep', 'ls', 'find', 'agent_notify', 'agent_ping'].includes(tool)));
   await session.reload();
-  assert.equal(calls, 4);
+  assert.equal(calls, 3);
   assert.equal(session.messages.filter(m => m.role === 'custom' && m.customType === 'pi-herdr-agents-lite').length, 1);
 });

@@ -21,6 +21,15 @@ const review: Request = { role: 'reviewer', thinking: 'off', task: 'Review chang
 const worker: Request = { role: 'worker', thinking: 'off', task: 'Make changes.', scope: ['src'], branch: 'one' };
 const config = parseConfig({ models: { roles: { reviewer: ['a', 'b'], worker: ['b'] }, workflows: { implement: ['fixture/c'] } } });
 
+test('Copilot GPT routing requires the host to advertise Responses, not just Codex', () => {
+  const luna = { ...model('gpt-6-luna', 'github-copilot', 'openai-responses'), reasoning: true };
+  const copilot = { ...registry, getAll: () => [luna] };
+  const id = 'github-copilot/gpt-6-luna';
+  const legacy = [...apis, 'openai-codex-responses'];
+  assert.throws(() => route(copilot, [id], undefined, 'low', legacy, []), /unsupported host API/);
+  assert.equal(route(copilot, [id], undefined, 'low', [...legacy, 'openai-responses'], []), id);
+});
+
 test('selection distinguishes eligibility, configuration errors and approved escalation', () => {
   const reasons: string[] = [];
   assert.equal(route(registry, ['missing', 'locked', 'b'], undefined, 'off', apis, reasons), 'fixture/b');
@@ -162,6 +171,16 @@ test('reserves before dispatch, and neither cancellation nor uncertain dispatch 
   await assert.rejects(run(worker), /uncertain/);
   const disabled = fixture(parseConfig({ maxConcurrentAgents: 0 }));
   await assert.rejects(disabled.run(review), /disabled/);
+});
+
+test('worker instructions match the shell permission actually granted', async () => {
+  for (const shell of [false, true]) {
+    const { run, launches } = fixture();
+    await run({ ...worker, shell });
+    const launch = launches[0]!;
+    assert.equal(launch.tools.includes('bash'), shell);
+    assert.equal(launch.instructions.includes('parent runs tests'), !shell);
+  }
 });
 
 test('parallel writers require independent worktrees, scopes and retained ownership through stop', async () => {
