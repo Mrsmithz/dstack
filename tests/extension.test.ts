@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Type } from 'typebox';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-test('Pi loads dstack, scopes a real tool call and switches modes without extra model calls', async t => {
+test('Pi keeps built-in and extension tools available across dstack workflows and setup', async t => {
   const home = mkdtempSync(join(tmpdir(), 'dstack-pi-'));
   const agentDir = join(home, '.pi/agent');
   const cwd = join(home, 'repo');
@@ -28,6 +29,15 @@ test('Pi loads dstack, scopes a real tool call and switches modes without extra 
   } } }));
   const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } }, { projectTrusted: true });
   const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noSkills: true, noThemes: true,
+    extensionFactories: [pi => {
+      pi.registerTool({ name: 'extra_tool', label: 'Extra', description: 'Activated during a task', defaultActive: false,
+        parameters: Type.Object({}), async execute() { return { content: [], details: {} }; } });
+      pi.registerTool({ name: 'hindsight_search_knowledge_pages', label: 'Memory', description: 'Search fixture memory',
+        parameters: Type.Object({}), async execute() {
+          if (!pi.getActiveTools().includes('extra_tool')) pi.setActiveTools([...pi.getActiveTools(), 'extra_tool']);
+          return { content: [{ type: 'text', text: 'fixture memory result' }], details: {} };
+        } });
+    }],
     noContextFiles: true, noPromptTemplates: true, additionalExtensionPaths: [process.env.DSTACK_TEST_PACKAGE ?? `${process.cwd()}/src/extension.ts`] });
   await loader.reload();
   assert.deepEqual(loader.getExtensions().errors, []);
@@ -39,7 +49,6 @@ test('Pi loads dstack, scopes a real tool call and switches modes without extra 
   const toolResults: string[] = [];
   const calls: [string, object][] = [];
   const declared: string[][] = [];
-  let write = false;
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
     assert.equal(request.url, `${model.baseUrl}/chat/completions`);
@@ -49,8 +58,7 @@ test('Pi loads dstack, scopes a real tool call and switches modes without extra 
     const last = body.messages.at(-1);
     if (last?.role === 'tool') toolResults.push(last.content);
     prompts.push(body.messages.filter(m => m.role === 'system' || m.role === 'developer').map(m => m.content).join('\n'));
-    const call = write ? ['write', { path: 'probe.txt', content: 'hello' }] : calls.shift();
-    write = false;
+    const call = calls.shift();
     const delta = call ? { tool_calls: [{ index: 0, id: `call${prompts.length}`, type: 'function', function: {
       name: call[0], arguments: JSON.stringify(call[1]),
     } }] } : { content: 'ok' };
@@ -70,16 +78,15 @@ test('Pi loads dstack, scopes a real tool call and switches modes without extra 
   await send('/dstack status', 0);
   const ordinary = await send('hello', 1);
   assert.doesNotMatch(ordinary, /# dstack|Unslop:/);
-  write = true;
-  assert.match(await send('/dstack review changes', 2), /## Review/);
-  assert.match(toolResults.at(-1)!, /review does not permit write/);
-  for (const workflow of ['verify', 'diagnose', 'plan', 'investigate']) {
-    write = true;
-    await send(`/dstack ${workflow} behavior`, 2);
-    assert.match(toolResults.at(-1)!, new RegExp(`${workflow} does not permit write`));
+  const memory: [string, object] = ['hindsight_search_knowledge_pages', {}];
+  for (const workflow of ['plan', 'investigate', 'diagnose', 'review', 'verify', 'implement', 'optimize', 'refactor']) {
+    calls.push(memory, ['write', { path: 'probe.txt', content: workflow }]);
+    await send(`/dstack ${workflow} behavior`, 3);
+    assert.match(toolResults.at(-2)!, /fixture memory result/);
+    assert.equal(readFileSync(join(cwd, 'probe.txt'), 'utf8'), workflow);
   }
-  assert.equal(existsSync(join(cwd, 'probe.txt')), false);
   assert.doesNotMatch(await send('hello again', 1), /# dstack|## Review/);
+  assert.ok(declared.at(-1)?.includes('extra_tool'));
   await send('/dstack on', 0);
   assert.match(await send('why is this slow?', 1), /## Investigate/);
   await session.reload();
@@ -87,9 +94,7 @@ test('Pi loads dstack, scopes a real tool call and switches modes without extra 
   assert.match(plan, /## Plan/);
   assert.doesNotMatch(plan, /## Investigate/);
   await send('/dstack off', 0);
-  write = true;
-  assert.match(await send('/dstack implement the file', 2), /## Implement/);
-  assert.ok(existsSync(join(cwd, 'probe.txt')));
+  assert.match(await send('/dstack implement the file', 1), /## Implement/);
   assert.ok(declared.at(-1)?.includes('dstack_step'));
   await send('plain', 1);
   assert.ok(!declared.at(-1)?.some(t => t.startsWith('dstack_')));
@@ -98,13 +103,10 @@ test('Pi loads dstack, scopes a real tool call and switches modes without extra 
   assert.match(prompts.at(-2)!, /## Implement/);
   assert.match(verify, /## Verify/);
   assert.doesNotMatch(verify, /## Implement|## Diagnose/);
-  calls.push(['dstack_step', { workflow: 'review' }], ['bash', { command: 'echo denied' }], ['dstack_step', { workflow: 'verify' }]);
+  calls.push(['dstack_step', { workflow: 'review' }], ['bash', { command: 'echo shell-available' }], ['dstack_step', { workflow: 'verify' }]);
   assert.match(await send('/dstack implement with an independent dstack reviewer', 4), /## Verify/);
   assert.match(prompts.at(-2)!, /Independent review required/);
-  assert.match(toolResults.at(-2)!, /review does not permit bash.*workflow "verify"/);
-  calls.push(['bash', { command: 'echo denied' }]);
-  await send('/dstack review only', 2);
-  assert.doesNotMatch(toolResults.at(-1)!, /No new approval/);
+  assert.match(toolResults.at(-2)!, /shell-available/);
   calls.push(['dstack_step', { workflow: 'implement' }]);
   assert.match(await send('/dstack review scope', 2), /## Review/);
   assert.match(toolResults.at(-1)!, /requires developer approval/);
@@ -117,8 +119,9 @@ test('Pi loads dstack, scopes a real tool call and switches modes without extra 
   calls.push(['dstack_step', { approval: 'Edit the fixture?', files: ['probe.txt'] }]);
   await send('/dstack implement the fixture', 2);
   writeFileSync(join(cwd, 'probe.txt'), 'developer edit');
-  write = true;
+  calls.push(memory);
   assert.match(await send('yes', 2), /Working state changed/);
+  assert.match(toolResults.at(-1)!, /fixture memory result/);
   assert.equal(readFileSync(join(cwd, 'probe.txt'), 'utf8'), 'developer edit');
   await send('no', 1);
   calls.push(['dstack_step', { approval: 'Change the implementation?', workflow: 'implement' }]);
@@ -129,8 +132,9 @@ test('Pi loads dstack, scopes a real tool call and switches modes without extra 
   calls.push(['dstack_delegate', { role: 'reviewer', task: 'check behavior', thinking: 'off' }]);
   await send('/dstack review behavior', 2);
   assert.match(toolResults.at(-1)!, /pi-herdr-agents-lite/);
-  calls.push(['dstack_preview', { patch: JSON.stringify({ models: { roles: { reviewer: ['fixture/alpha'] } } }) }]);
-  assert.match(await send('/setup-dstack', 2), /Configure dstack only/);
+  calls.push(memory, ['dstack_preview', { patch: JSON.stringify({ models: { roles: { reviewer: ['fixture/alpha'] } } }) }]);
+  assert.match(await send('/setup-dstack', 3), /Configure dstack only/);
+  assert.match(toolResults.at(-2)!, /fixture memory result/);
   assert.match(toolResults.at(-1)!, /Proposed/);
   const settings = join(agentDir, 'dstack/config.json');
   assert.equal(existsSync(settings), false);

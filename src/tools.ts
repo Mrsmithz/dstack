@@ -16,7 +16,7 @@ const step = Type.Object({ workflow: Type.Optional(choice(workflows)), completed
   accept: Type.Optional(text), files: Type.Optional(paths) }, strict);
 const delegate = Type.Object({ role: choice(roles), task: text, model: Type.Optional(text),
   thinking: choice(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const),
-  scope: Type.Optional(paths), branch: Type.Optional(text), shell: Type.Optional(Type.Boolean()) }, strict);
+  scope: Type.Optional(paths), branch: Type.Optional(text) }, strict);
 const control = Type.Object({ action: choice(['cancel', 'interrupt', 'resume', 'result'] as const), executionId: text,
   message: Type.Optional(text), offset: Type.Optional(Type.Integer({ minimum: 0 })) }, strict);
 
@@ -41,7 +41,7 @@ export function register(pi: ExtensionAPI, handlers: { step: Handler<typeof step
       } });
   }
   tool('dstack_step', 'Checkpoint progress, change workflow, request one approval and pause, or finish with evidence. Set outstanding to empty when verified. To accept a completed report, set accept to its execution ID and evidence to your inspection findings. files tracks relevant paths for recovery.', step, handlers.step);
-  tool('dstack_delegate', 'Start a standalone assignment only when useful. Provide scope paths for workers; shell opt-in. Dispatch ends the turn for automatic delivery; batch independent assignments together. Parallel writers need distinct branches. Omit model for configured routing. Never retry uncertain work.', delegate, handlers.delegate);
+  tool('dstack_delegate', 'Start a standalone assignment only when useful. Provide scope paths for workers. Dispatch ends the turn for automatic delivery; batch independent assignments together. Parallel writers need distinct branches. Omit model for configured routing. Never retry uncertain work.', delegate, handlers.delegate);
   tool('dstack_control', 'Read a completed report page (use nextOffset, never poll), interrupt, cancel or explicitly resume a task execution after checking its effects. Resume preserves permissions. Cancellation is not rollback.', control, handlers.control);
   tool('dstack_catalog', 'Discover exact physical model IDs by substring and offset. Configured auth does not prove access.',
     Type.Object({ filter: Type.Optional(Type.String()), offset: Type.Optional(Type.Integer({ minimum: 0 })) }, strict),

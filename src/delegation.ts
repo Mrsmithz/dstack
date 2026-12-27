@@ -5,7 +5,7 @@ import type { ModelThinkingLevel } from '@earendil-works/pi-ai';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { Config, Role } from './config.ts';
 import { route, type Registry } from './routing.ts';
-import { permits, type Task } from './task.ts';
+import type { Task } from './task.ts';
 
 type Execution = { name: string; executionId: string; state: string; assignmentId: string; worktreeId?: string };
 type Report = Execution & { outcome?: string; model: string; thinking: string; observedModel?: string; error?: { code: string } };
@@ -41,7 +41,11 @@ export type Assignment = {
   previous?: string; stopping?: 'cancel' | 'interrupt'; uncertain?: boolean;
 };
 export type Request = { role: Role; task: string; thinking: ModelThinkingLevel; model?: string;
-  scope?: string[]; branch?: string; shell?: boolean };
+  scope?: string[]; branch?: string };
+
+export function liteTools(active: string[]) {
+  return active.filter(name => ['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls'].includes(name));
+}
 
 export function scopePath(root: string, path: string): string {
   const absolute = resolve(root, path);
@@ -135,18 +139,13 @@ export async function dispatch(host: Host, ctx: { modelRegistry: Registry; isPro
   const spec = 'resume' in request ? request.resume : request;
   const { role, thinking, branch } = spec;
   const writing = role === 'worker';
-  if (writing && !permits({ ...task, takeover: undefined }, 'edit')) throw Error('Current workflow does not authorize worker writes.');
   if (branch && (!writing || !host.capabilities().features.includes('worktrees'))) throw Error('Managed worker worktree unavailable.');
   const scope = writing ? (spec.scope ?? []).map(p => scopePath(task.cwd, p)) : [];
   if (writing && (!scope.length || unknown.length || scope.some(p => conflicts(active, p)) ||
     active.some(a => a.role === 'worker' && (!branch || !a.branch || a.branch === branch)))) {
     throw Error('Declare disjoint write scopes. Parallel writers need separate managed worktrees.');
   }
-  const tools = prior?.tools ?? ['read', 'grep', 'find', 'ls', ...(writing ? ['edit', 'write'] : []),
-    ...(writing && 'shell' in spec && spec.shell ? ['bash'] : [])].filter(t => enabled.includes(t));
-  if (!tools.includes('read') || tools.some(t => !enabled.includes(t)) || (writing && !tools.some(t => t === 'edit' || t === 'write'))) {
-    throw Error('Required Pi tools are disabled.');
-  }
+  const tools = prior?.tools ?? liteTools(enabled);
   const reasons: string[] = [];
   const candidates = config.candidates(role, task.workflow);
   let model: string;
@@ -170,7 +169,7 @@ export async function dispatch(host: Host, ctx: { modelRegistry: Registry; isPro
   try {
     const started = 'resume' in request ? await host.resume({ executionId: request.resume.executionId!, ...(request.message && { message: request.message }) }) :
       await host.launch({ name: a.name, task: request.task, model, thinking, tools, ...(branch && { worktree: { branch } }),
-        instructions: `${instructions[role]} ${writing ? `Write scope: ${JSON.stringify(scope)}. ${tools.includes('bash') ? 'Verify behavior.' : 'Inspect your changes. The parent runs tests; no shell is expected.'}` : ''} Follow applicable repository instructions. No delegation, commits, pushes, merges, cleanup or destructive commands. Use agent_ping if blocked. Report concise evidence and outstanding concerns.` });
+        instructions: `${instructions[role]} ${writing ? `Write scope: ${JSON.stringify(scope)}. Verify behavior when possible.` : ''} Follow applicable repository instructions. No delegation, commits, pushes, merges, cleanup or destructive commands. Use agent_ping if blocked. Report concise evidence and outstanding concerns.` });
     a.executionId = started.executionId;
     a.assignmentId = started.assignmentId;
     a.worktreeId = started.worktreeId;

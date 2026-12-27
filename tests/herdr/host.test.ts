@@ -23,7 +23,7 @@ async function until(check: () => boolean, state: () => unknown) {
   assert.fail(JSON.stringify(state()));
 }
 
-test('Pi dispatches a pinned read-only review to Lite, then accepts its delivered evidence once', async t => {
+test('Pi dispatches a pinned review with the active coding tools to Lite, then accepts its delivered evidence once', async t => {
   const server = spawn('herdr', ['server'], { cwd, stdio: 'ignore', env: {
     ...process.env, NODE_OPTIONS: `--import=${new URL('provider.ts', import.meta.url).href}`,
   } });
@@ -78,8 +78,7 @@ test('Pi dispatches a pinned read-only review to Lite, then accepts its delivere
   assert.equal(child.url, 'https://fixture.invalid/v1/chat/completions');
   assert.equal(child.model, 'child');
   assert.equal(child.thinking, 'medium');
-  assert.ok(child.tools.includes('read'));
-  assert.ok(child.tools.every((tool: string) => ['read', 'grep', 'ls', 'find', 'agent_notify', 'agent_ping'].includes(tool)));
+  for (const tool of ['read', 'write', 'edit', 'bash']) assert.ok(child.tools.includes(tool), tool);
   await session.reload();
   assert.equal(calls, 3);
   assert.equal(session.messages.filter(m => m.role === 'custom' && m.customType === 'pi-herdr-agents-lite').length, 1);

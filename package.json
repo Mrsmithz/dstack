@@ -1,6 +1,6 @@
 {
   "name": "@mrsmithz/dstack",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Engineering workflows for Pi with optional model-routed delegation through Legacy Herdr.",
   "keywords": ["pi-package", "herdr"],
   "repository": "github:Mrsmithz/dstack",
