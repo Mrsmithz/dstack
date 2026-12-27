@@ -30,6 +30,16 @@ test('Copilot GPT routing requires the host to advertise Responses, not just Cod
   assert.equal(route(copilot, [id], undefined, 'low', [...legacy, 'openai-responses'], []), id);
 });
 
+test('Copilot Haiku needs Anthropic Messages and a thinking level Lite can pin', () => {
+  const haiku = { ...model('claude-haiku-5.5', 'github-copilot', 'anthropic-messages'), reasoning: true };
+  const copilot = { ...registry, getAll: () => [haiku] };
+  const id = 'github-copilot/claude-haiku-5.5';
+  assert.throws(() => route(copilot, [id], undefined, 'low', apis, []), /anthropic-messages.*0\.5\.0.*reload/);
+  assert.equal(route(copilot, [id], undefined, 'low', [haiku.api], []), id);
+  assert.equal(catalog(copilot).models[0]?.thinking.includes('minimal'), false);
+  assert.throws(() => route(copilot, [id], undefined, 'minimal', [haiku.api], []), /thinking level: .*low/);
+});
+
 test('selection distinguishes eligibility, configuration errors and approved escalation', () => {
   const reasons: string[] = [];
   assert.equal(route(registry, ['missing', 'locked', 'b'], undefined, 'off', apis, reasons), 'fixture/b');
