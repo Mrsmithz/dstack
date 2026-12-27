@@ -18,7 +18,7 @@ const retry = /^(retry|resume|continue)$/i;
 const hostType = 'pi-herdr-agents-lite';
 
 function summary(task: Task) {
-  return [`Task: ${task.objective} · workflow: ${task.workflow} · scope: ${task.scope}`, task.outcome && `Outcome: ${task.outcome}`,
+  return [`Task: ${task.objective} · workflow: ${task.workflow}`, task.outcome && `Outcome: ${task.outcome}`,
     task.progress && `Completed: ${task.progress}`, task.outstanding && `Outstanding: ${task.outstanding}`,
     task.independent && 'Independent review required.', task.blocker,
     task.pending && `Awaiting approval: ${task.pending.question}`, task.approved && `Approved only: ${task.approved.question}`,

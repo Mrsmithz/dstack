@@ -9,22 +9,17 @@ export const outcomes = ['done', 'partial', 'blocked', 'failed'] as const;
 export type Outcome = typeof outcomes[number];
 export type Decision = { question: string; workflow?: Workflow; model?: string; role?: Role; takeover?: boolean };
 export type Task = {
-  id: string; objective: string; workflow: Workflow; scope: Workflow; cwd: string;
+  id: string; objective: string; workflow: Workflow; cwd: string;
   progress: string; outstanding: string; independent: boolean; outcome?: Outcome;
   pending?: Decision; approved?: Decision; blocker?: string; takeover?: Role; policy?: string;
   files: Record<string, string>; assignments: Assignment[]; routing: string[];
 };
 
 export function startTask(objective: string, cwd: string): Task {
-  const workflow = selectWorkflow(objective);
-  return { id: randomUUID(), objective, workflow, scope: /^fix\s/i.test(objective) ? 'implement' : workflow,
+  return { id: randomUUID(), objective, workflow: selectWorkflow(objective),
     cwd, progress: '', outstanding: '', files: {}, assignments: [], routing: [],
     independent: /\b(?:independent|second[- ]party)\s+(?:dstack\s+)?(?:code\s+)?review(?:er)?\b/i.test(objective) };
 }
-
-const levels: Record<Workflow, number> = {
-  investigate: 0, plan: 0, review: 0, verify: 1, diagnose: 1, implement: 2, optimize: 2, refactor: 2,
-};
 
 function fingerprint(path: string) {
   try {
@@ -46,11 +41,13 @@ export function revalidate(task: Task, cwd: string, policy?: string) {
   if (changed.length || policyChanged) {
     for (const [path] of changed) track(task, path);
     task.policy = policy;
-    task.approved = undefined;
     const reasons = changed.map(([path]) => path);
     if (policyChanged) reasons.push('routing or Pi tool permissions');
-    task.pending = { question: `Working state changed: ${reasons.join(', ')}. Reassess before continuing?` };
-    task.outstanding = 'Recheck affected evidence and request any invalidated approval again.';
+    const changes = `Working state changed: ${reasons.join(', ')}.`;
+    task.outstanding = [task.outstanding, changes, 'Recheck affected evidence before continuing.'].filter(Boolean).join(' ');
+    if (!task.pending && !task.approved) return true;
+    task.approved = undefined;
+    task.pending = { question: `${changes} Reassess and request any invalidated approval again?` };
     task.outcome = 'blocked';
     return false;
   }
@@ -60,7 +57,7 @@ export function revalidate(task: Task, cwd: string, policy?: string) {
 export function approve(task: Task) {
   const decision = task.pending;
   if (!decision) throw Error('No pending approval.');
-  if (decision.workflow) task.scope = task.workflow = decision.workflow;
+  if (decision.workflow) task.workflow = decision.workflow;
   if (decision.takeover) task.takeover = undefined;
   task.approved = decision;
   task.pending = undefined;
@@ -91,7 +88,6 @@ function applyStep(task: Task, step: Step) {
     task.approved = undefined;
     task.outcome = 'blocked';
   } else if (step.workflow) {
-    if (levels[step.workflow] > levels[task.scope]) throw Error('Scope expansion requires developer approval.');
     task.workflow = step.workflow;
   }
   if (step.accept) {
