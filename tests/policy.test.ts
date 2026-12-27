@@ -98,6 +98,21 @@ test('the parent can implement and verify the full request regardless of its ope
   }
 });
 
+test('explicitly declining independent review does not require one or weaken a later requirement', () => {
+  for (const objective of ['Implement it; no independent review required.', 'Skip the independent code review.',
+    'Implement without an independent reviewer', 'Independent review is not needed.']) {
+    const task = startTask(objective, process.cwd());
+    assert.equal(task.independent, false, objective);
+    advance(task, { independentReview: true });
+    assert.throws(() => advance(task, { outcome: 'done', evidence: 'verified' }), /independent review/);
+  }
+  for (const objective of ['Require independent review', 'Do not skip independent review', 'Use a second-party reviewer',
+    'Never skip the independent review', 'Do not proceed without an independent reviewer',
+    'No independent review for docs; require independent code review for source']) {
+    assert.equal(startTask(objective, process.cwd()).independent, true, objective);
+  }
+});
+
 test('approval is scoped and completion needs evidence and required independent review', () => {
   const task = startTask('review changes', process.cwd());
   advance(task, { approval: 'Make the fix?', workflow: 'implement' });
@@ -243,6 +258,24 @@ test('fallback only on confirmed non-start, active Pi tools for reviewers, no im
   assert.throws(() => advance(task, { outcome: 'done', evidence: 'compiles' }), /assess/);
   advance(task, { independentReview: true, accept: child.executionId, outcome: 'done', evidence: 'Inspected diff and review.' });
   assert.equal(task.outcome, 'done');
+});
+
+test('an existing branch is a confirmed non-start, not a permanent reservation or automatic retry', async () => {
+  const { host, task, run, records } = fixture();
+  const launch = host.launch;
+  let attempts = 0;
+  host.launch = async spec => {
+    attempts++;
+    if (spec.worktree?.branch === 'one') throw Object.assign(Error(), { code: 'BRANCH_EXISTS' });
+    return launch(spec);
+  };
+  await assert.rejects(run(worker), /branch.*one.*already exists/i);
+  assert.equal(attempts, 1);
+  assert.equal(records.length, 0);
+  assert.deepEqual(task.assignments, []);
+  await run({ ...worker, branch: 'two' });
+  assert.equal(attempts, 2);
+  assert.equal(outstanding([task]).length, 1);
 });
 
 test('reserves before dispatch, and neither cancellation nor uncertain dispatch frees a slot', async () => {

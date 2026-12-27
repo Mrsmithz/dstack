@@ -211,12 +211,13 @@ export async function dispatch(host: Host, ctx: { modelRegistry: Registry; isPro
       a.outcome = 'rejected';
       throw Error('Request policy mismatch. Delegation suspended for this session.');
     }
-    if (!a.executionId && code && /^(?:INVALID_\w+|UNSUPPORTED_\w+|MISSING_AUTH|TOOL_DENIED|TOOL_UNAVAILABLE|MODEL_UNAVAILABLE|NOT_RESUMABLE|CHECKOUT_CHANGED|ENDPOINT_CHANGED|SUPERSEDED|UNCONFIRMED_TOOL|HERDR_UNAVAILABLE)$/.test(code)) {
+    if (!a.executionId && code && /^(?:INVALID_\w+|UNSUPPORTED_\w+|MISSING_AUTH|TOOL_DENIED|TOOL_UNAVAILABLE|MODEL_UNAVAILABLE|NOT_RESUMABLE|CHECKOUT_CHANGED|ENDPOINT_CHANGED|SUPERSEDED|UNCONFIRMED_TOOL|HERDR_UNAVAILABLE|BRANCH_EXISTS)$/.test(code)) {
       task.assignments.splice(task.assignments.indexOf(a), 1);
       if (!prior && candidates && (code === 'MISSING_AUTH' || code === 'MODEL_UNAVAILABLE')) {
         unavailable.set(model, code === 'MISSING_AUTH' ? 'missing authentication' : 'model unavailable');
         return dispatch(host, ctx, config, tasks, task, request, enabled, save, signal, unavailable);
       }
+      if (code === 'BRANCH_EXISTS') throw Error(`Worktree branch ${branch} already exists. No child started. Choose a new branch.`);
       if (code === 'HERDR_UNAVAILABLE') throw Error('Legacy Herdr unavailable. Run /dstack doctor inside the parent pane.');
       throw Error(`Host refused dispatch: ${code}. Check configuration and permissions.`);
     }

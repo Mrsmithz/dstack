@@ -16,6 +16,7 @@ const modeEntry = 'dstack.activation';
 const checkpoint = 'dstack.task.v1';
 const confirmation = /^(yes|continue)$/i;
 const retry = /^(retry|resume|continue)$/i;
+const resumeCommand = /^resume(?:\s+(.+))?$/is;
 const hostType = 'pi-herdr-agents-lite';
 
 function summary(task: Task) {
@@ -38,6 +39,7 @@ export default function dstack(pi: ExtensionAPI) {
   let tasks = new Map<string, Task>();
   let latest: Task | undefined;
   let active: Task | undefined;
+  let pendingReads: Task | undefined;
   let wizard: ReturnType<typeof setup> | undefined;
   let error = '';
   let reply = '';
@@ -56,6 +58,7 @@ export default function dstack(pi: ExtensionAPI) {
   function save(task: Task) {
     if (tasks.get(task.id) !== task) return;
     pi.appendEntry(checkpoint, structuredClone({ task, current: latest?.id }));
+    if (pendingReads === task) pendingReads = undefined;
   }
 
   function detachTask() {
@@ -65,7 +68,7 @@ export default function dstack(pi: ExtensionAPI) {
   }
 
   function restore(ctx: ExtensionContext) {
-    active = latest = wizard = undefined;
+    active = latest = wizard = pendingReads = undefined;
     addedTools = [];
     reply = '';
     tasks = new Map();
@@ -99,7 +102,14 @@ export default function dstack(pi: ExtensionAPI) {
     restore(ctx);
   });
   pi.on('session_tree', (_, ctx) => restore(ctx));
-  pi.on('session_shutdown', (_, ctx) => ctx.ui.setStatus('dstack', undefined));
+  function flushReads() {
+    if (pendingReads) save(pendingReads);
+  }
+  pi.on('turn_end', flushReads);
+  pi.on('session_shutdown', (_, ctx) => {
+    flushReads();
+    ctx.ui.setStatus('dstack', undefined);
+  });
 
   function status(ctx: ExtensionContext) {
     if (!config) return error;
@@ -112,6 +122,22 @@ export default function dstack(pi: ExtensionAPI) {
 
   function refresh() {
     if (outstanding(tasks.values()).length) reconcile(connect(pi), tasks.values(), save);
+  }
+
+  function canStop(task: Task) {
+    return task.outcome !== 'done' && (active === task || !!task.pending || outstanding([task]).length > 0 || task.outcome === 'blocked');
+  }
+
+  function resumeTarget(objective?: string) {
+    if (!objective) return latest?.outcome === 'done' ? undefined : latest;
+    return [...tasks.values()].findLast(task => task.objective === objective);
+  }
+
+  function missingResume(text: string, ctx: ExtensionContext) {
+    const match = text.match(resumeCommand);
+    if (!match || resumeTarget(match[1])) return false;
+    ctx.ui.notify('No matching task on this session branch. Use /dstack resume <exact original task text>.', 'warning');
+    return true;
   }
 
   function halt(task: Task, ctx: ExtensionContext) {
@@ -138,7 +164,11 @@ export default function dstack(pi: ExtensionAPI) {
       const task = args.trim();
       if (!config || !task || task === 'status') return ctx.ui.notify(status(ctx), config ? 'info' : 'error');
       if (task === 'doctor') return ctx.ui.notify(await doctor(pi, ctx, config), 'info');
-      if (task === 'stop' && latest) return halt(latest, ctx);
+      if (/^stop$/i.test(task)) {
+        if (latest && canStop(latest)) return halt(latest, ctx);
+        return ctx.ui.notify('No active dstack task to stop.', 'info');
+      }
+      if (missingResume(task, ctx)) return;
       if (!ctx.isIdle()) return ctx.ui.notify('Wait for the current run to finish or interrupt it first.', 'warning');
       wizard = undefined;
       if (task === 'on' || task === 'off') {
@@ -187,7 +217,8 @@ export default function dstack(pi: ExtensionAPI) {
       wizard.discard();
       return;
     }
-    if (/^stop$/i.test(text) && latest && (active || latest.pending || outstanding([latest]).length || latest.outcome === 'blocked')) {
+    if (sessionMode && missingResume(text, ctx)) return { action: 'handled' };
+    if (/^stop$/i.test(text) && latest && canStop(latest)) {
       halt(latest, ctx);
       return { action: 'handled' };
     }
@@ -205,12 +236,12 @@ export default function dstack(pi: ExtensionAPI) {
   function begin(text: string, ctx: ExtensionContext) {
     const command = text.startsWith('/dstack ');
     const objective = command ? text.slice(8).trim() : text.trim();
-    const resume = objective.match(/^resume (.+)$/i);
-    const prior = resume && (command || sessionMode) ? [...tasks.values()].reverse().find(t => t.objective === resume[1]) : latest;
+    const resume = (command || sessionMode) && objective.match(resumeCommand);
+    const prior = resume ? resumeTarget(resume[1]) : latest;
     const human = reply === text.trim() && !!reply;
     const answer = prior?.pending && /^(yes|continue|no|cancel)$/i.test(objective);
     const continuation = prior && (command || prior.outcome || outstanding([prior]).length) && prior.outcome !== 'done' && retry.test(objective);
-    if (prior && (command || human) && ((resume && (command || sessionMode)) || answer || continuation)) {
+    if (prior && (command || human) && (resume || answer || continuation)) {
       if (prior.pending && /^(no|cancel)$/i.test(objective)) {
         prior.pending = prior.approved = undefined;
         prior.outcome = 'partial';
@@ -279,8 +310,10 @@ export default function dstack(pi: ExtensionAPI) {
 
   pi.on('tool_result', event => {
     if (active && !event.isError && ['read', 'write', 'edit'].includes(event.toolName) && typeof event.input.path === 'string') {
-      track(active, event.input.path, event.toolName !== 'read');
-      save(active);
+      const written = event.toolName !== 'read';
+      const changed = track(active, event.input.path, written);
+      if (written) save(active);
+      else if (changed) pendingReads = active;
     }
   });
 

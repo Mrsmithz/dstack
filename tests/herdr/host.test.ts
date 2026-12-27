@@ -79,6 +79,13 @@ test(`Pi dispatches a pinned review to ${reviewer} with the active coding tools 
   assert.equal(calls, 0);
   assert.equal(existsSync(join(root, 'child.json')), false);
   await session.prompt('/dstack review fixture with independent review');
+  await until(() => existsSync(join(root, 'child.json')) && !session.isStreaming, () => ({ calls, errors, task: task() }));
+  const running = task();
+  assert.ok(running?.assignments[0]?.executionId);
+  await session.prompt('/dstack resume misspelled objective');
+  assert.equal(calls, 1);
+  assert.deepEqual(task(), running);
+  writeFileSync(join(root, 'finish'), '');
   await until(() => calls >= 3 && !session.isStreaming, () => ({ calls, errors, results, task: task() }));
   assert.deepEqual(errors, []);
   assert.equal(task()?.outcome, 'done', JSON.stringify({ results, task: task() }));

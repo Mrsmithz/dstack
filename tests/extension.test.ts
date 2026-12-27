@@ -41,13 +41,17 @@ test('Pi keeps built-in and extension tools available across dstack workflows an
     noContextFiles: true, noPromptTemplates: true, additionalExtensionPaths: [process.env.DSTACK_TEST_PACKAGE ?? `${process.cwd()}/src/extension.ts`] });
   await loader.reload();
   assert.deepEqual(loader.getExtensions().errors, []);
+  const sessionManager = SessionManager.inMemory(cwd);
   const { session } = await createAgentSession({ cwd, agentDir, settingsManager, model: { ...model, input: ['text'] },
-    sessionManager: SessionManager.inMemory(cwd), resourceLoader: loader });
+    sessionManager, resourceLoader: loader });
+  const checkpoints = () => sessionManager.getBranch().flatMap(e => e.type === 'custom' && e.customType === 'dstack.task.v1'
+    ? [(e.data as { task: { outcome?: string; files: Record<string, string> } }).task] : []);
   t.after(() => session.dispose());
   const errors: unknown[] = [];
   const prompts: string[] = [];
   const toolResults: string[] = [];
-  const calls: [string, object][] = [];
+  type Call = [string, object];
+  const calls: (Call | Call[])[] = [];
   const declared: string[][] = [];
   const schemaSizes: number[] = [];
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -62,9 +66,9 @@ test('Pi keeps built-in and extension tools available across dstack workflows an
     if (last?.role === 'tool') toolResults.push(last.content);
     prompts.push(body.messages.filter(m => m.role === 'system' || m.role === 'developer').map(m => m.content).join('\n'));
     const call = calls.shift();
-    const delta = call ? { tool_calls: [{ index: 0, id: `call${prompts.length}`, type: 'function', function: {
-      name: call[0], arguments: JSON.stringify(call[1]),
-    } }] } : { content: 'ok' };
+    const batch = call && (typeof call[0] === 'string' ? [call as Call] : call as Call[]);
+    const delta = batch ? { tool_calls: batch.map(([name, args], index) => ({ index, id: `call${prompts.length}_${index}`,
+      type: 'function', function: { name, arguments: JSON.stringify(args) } })) } : { content: 'ok' };
     const event = { choices: [{ index: 0, delta, finish_reason: call ? 'tool_calls' : 'stop' }] };
     return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
   });
@@ -78,12 +82,37 @@ test('Pi keeps built-in and extension tools available across dstack workflows an
     assert.equal(prompts.length - before, calls, text);
     return prompts.at(-1)!;
   }
+  await send('/dstack stop', 0);
+  await send('/dstack resume', 0);
+  await send('/dstack resume missing', 0);
   await send('/dstack status', 0);
   await send('/dstack doctor', 0);
   const ordinary = await send('hello', 1);
   assert.doesNotMatch(ordinary, /# dstack|Unslop:/);
   assert.equal(schemaSizes.at(-1), 0);
   t.diagnostic('Inactive: 0 dstack guidance and tool schema characters');
+  const reads: Call[] = ['one.txt', 'two.txt', 'three.txt'].map(path => {
+    writeFileSync(join(cwd, path), path);
+    return ['read', { path }];
+  });
+  calls.push(reads, reads, ['dstack_step', { outcome: 'done', evidence: 'inspected' }]);
+  await send('/dstack investigate files', 4);
+  const snapshots = checkpoints();
+  assert.deepEqual(snapshots.map(task => Object.keys(task.files).length), [0, 3, 3, 3]);
+  assert.equal(snapshots.at(-1)?.outcome, 'done');
+  await send('/dstack stop', 0);
+  await send('/dstack resume typo', 0);
+  assert.deepEqual(checkpoints(), snapshots);
+  calls.push(reads);
+  const unsubscribe = session.subscribe(event => {
+    if (event.type === 'turn_end' && event.toolResults.length) void session.abort();
+  });
+  await send('/dstack investigate interrupted', 1);
+  unsubscribe();
+  assert.equal(checkpoints().at(-1)?.outcome, 'partial');
+  await session.reload();
+  writeFileSync(join(cwd, 'two.txt'), 'updated');
+  assert.match(await send('/dstack resume investigate interrupted', 1), /two\.txt/);
   const memory: [string, object] = ['hindsight_search_knowledge_pages', {}];
   for (const workflow of ['plan', 'investigate', 'diagnose', 'review', 'verify', 'implement', 'optimize', 'refactor']) {
     calls.push(memory, ['write', { path: 'probe.txt', content: workflow }]);
@@ -100,6 +129,7 @@ test('Pi keeps built-in and extension tools available across dstack workflows an
   assert.doesNotMatch(await send('hello again', 1), /# dstack|## Review/);
   assert.ok(declared.at(-1)?.includes('extra_tool'));
   await send('/dstack on', 0);
+  await send('resume missing', 0);
   assert.match(await send('why is this slow?', 1), /## Investigate/);
   await session.reload();
   const plan = await send('plan a fix', 1);
@@ -133,6 +163,7 @@ test('Pi keeps built-in and extension tools available across dstack workflows an
   calls.push(['dstack_step', { approval: 'Change the API?', workflow: 'implement', files: ['probe.txt'] }]);
   await send('/dstack plan next change', 2);
   await session.reload();
+  await send('/dstack resume unknown task', 0);
   writeFileSync(join(cwd, 'unrelated'), 'unrelated');
   await send('yes but change the approach', 0);
   assert.match(await send('yes', 1), /Approved only: Change the API/);
