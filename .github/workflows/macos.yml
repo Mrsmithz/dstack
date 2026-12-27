@@ -1,4 +1,4 @@
-name: macOS 27 delegation
+name: Packaged delegation
 on:
   workflow_dispatch:
   pull_request:
@@ -15,7 +15,11 @@ permissions:
   contents: read
 jobs:
   delegate:
-    runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, xcode-27]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -25,16 +29,28 @@ jobs:
         with:
           node-version: '24.19.0'
           package-manager-cache: false
-      - name: Verify dstack on Apple Silicon
+      - name: Verify dstack
+        run: |
+          corepack pnpm install --frozen-lockfile --ignore-scripts
+          corepack pnpm check
+          corepack pnpm test
+      - name: Install Linux Legacy Herdr 0.9.5 and search tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y fd-find ripgrep
+          mkdir "$RUNNER_TEMP/bin"
+          cd "$RUNNER_TEMP/bin"
+          curl -fsSL -o herdr https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-linux-x86_64
+          echo '14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d  herdr' | sha256sum -c -
+          chmod +x herdr
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Install Apple Silicon Legacy Herdr 0.9.5 and search tools
+        if: runner.os == 'macOS'
         run: |
           sw_vers
           test "$(sw_vers -productVersion | cut -d. -f1)" = 27
           test "$(uname -m)" = arm64
-          corepack pnpm install --frozen-lockfile --ignore-scripts
-          corepack pnpm check
-          corepack pnpm test
-      - name: Install Legacy Herdr 0.9.5 and search tools
-        run: |
           HOMEBREW_NO_AUTO_UPDATE=1 brew install fd ripgrep
           mkdir "$RUNNER_TEMP/bin"
           cd "$RUNNER_TEMP/bin"
@@ -45,14 +61,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Mrsmithz/pi-herdr-agents-lite
-          ref: 4da232a925427d5e99969a78a4d529bff59e65b5 # 0.5.0
+          ref: f1c8cf2ece7607157671e5283f76f463f04417c0 # 0.6.0
           path: lite
           persist-credentials: false
       - name: Verify end-to-end delegation using the packed extension and scripted providers
         run: |
           npm pack
           (cd lite && corepack pnpm install --frozen-lockfile --ignore-scripts && npm pack)
-          npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts --legacy-peer-deps --no-audit --no-fund ./mrsmithz-dstack-*.tgz ./lite/pi-herdr-agents-lite-0.5.0.tgz
+          npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts --legacy-peer-deps --no-audit --no-fund ./mrsmithz-dstack-*.tgz ./lite/pi-herdr-agents-lite-0.6.0.tgz
           export DSTACK_TEST_HOST="$RUNNER_TEMP/consumer/node_modules/pi-herdr-agents-lite"
           export DSTACK_TEST_PACKAGE="$RUNNER_TEMP/consumer/node_modules/@mrsmithz/dstack"
           corepack pnpm test:herdr

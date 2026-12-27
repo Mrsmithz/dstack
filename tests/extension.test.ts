@@ -49,11 +49,14 @@ test('Pi keeps built-in and extension tools available across dstack workflows an
   const toolResults: string[] = [];
   const calls: [string, object][] = [];
   const declared: string[][] = [];
+  const schemaSizes: number[] = [];
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
     assert.equal(request.url, `${model.baseUrl}/chat/completions`);
     const body = await request.json() as { model: string; messages: { role: string; content: string }[]; tools?: { function: { name: string } }[] };
     declared.push(body.tools?.map(t => t.function.name) ?? []);
+    const owned = body.tools?.filter(t => t.function.name.startsWith('dstack_'));
+    schemaSizes.push(owned?.length ? JSON.stringify(owned).length : 0);
     assert.equal(body.model, model.id);
     const last = body.messages.at(-1);
     if (last?.role === 'tool') toolResults.push(last.content);
@@ -76,12 +79,21 @@ test('Pi keeps built-in and extension tools available across dstack workflows an
     return prompts.at(-1)!;
   }
   await send('/dstack status', 0);
+  await send('/dstack doctor', 0);
   const ordinary = await send('hello', 1);
   assert.doesNotMatch(ordinary, /# dstack|Unslop:/);
+  assert.equal(schemaSizes.at(-1), 0);
+  t.diagnostic('Inactive: 0 dstack guidance and tool schema characters');
   const memory: [string, object] = ['hindsight_search_knowledge_pages', {}];
   for (const workflow of ['plan', 'investigate', 'diagnose', 'review', 'verify', 'implement', 'optimize', 'refactor']) {
     calls.push(memory, ['write', { path: 'probe.txt', content: workflow }]);
-    await send(`/dstack ${workflow} behavior`, 3);
+    const prompt = await send(`/dstack ${workflow} behavior`, 3);
+    const start = prompt.indexOf('# dstack');
+    assert.ok(start >= 0);
+    const guidance = prompt.length - start;
+    const schemas = schemaSizes.at(-1)!;
+    t.diagnostic(`${workflow}: ${guidance} guidance and task characters + ${schemas} tool schema characters (~${Math.ceil((guidance + schemas) / 4)} tokens)`);
+    assert.ok(guidance < 3500 && schemas > 0 && schemas < 6000);
     assert.match(toolResults.at(-2)!, /fixture memory result/);
     assert.equal(readFileSync(join(cwd, 'probe.txt'), 'utf8'), workflow);
   }

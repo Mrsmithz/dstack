@@ -4,13 +4,17 @@ import { dirname, relative, resolve, sep } from 'node:path';
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { Config, Role } from './config.ts';
-import { route, type Registry } from './routing.ts';
-import type { Task } from './task.ts';
+import { route, type ModelCheck, type Registry } from './routing.ts';
+import { handoff, parseReport, signature, type Findings } from './handoff.ts';
+import { invalidateReviews, reviewStamp } from './review.ts';
+import { track, type Task } from './task.ts';
 
 type Execution = { name: string; executionId: string; state: string; assignmentId: string; worktreeId?: string };
-type Report = Execution & { outcome?: string; model: string; thinking: string; observedModel?: string; error?: { code: string } };
+type Report = Execution & { outcome?: string; model: string; thinking: string; observedModel?: string; report?: string; nextOffset?: number; error?: { code: string; message?: string; stage?: string } };
 export type Host = {
   apiVersion: number;
+  inspectModel?: ModelCheck;
+  health?(): Promise<{ error?: string; workspace?: string; tools: string[]; missing: string[] }>;
   capabilities(): { backend: string; platform: string; apis: string[]; features: string[] };
   list(filter?: { includeFinished: boolean }): Execution[];
   result(id: string, options?: { offset?: number }): Report;
@@ -35,13 +39,18 @@ export function connect(pi: Pick<ExtensionAPI, 'events'>) {
   return host;
 }
 
+export function modelCheck(host: Host): ModelCheck | undefined {
+  return host.inspectModel?.bind(host);
+}
+
 export type Assignment = {
   name: string; role: Role; scope: string[]; branch?: string; model: string; thinking: ModelThinkingLevel; tools: string[];
   executionId?: string; assignmentId?: string; worktreeId?: string; outcome?: string; accepted?: boolean;
   previous?: string; stopping?: 'cancel' | 'interrupt'; uncertain?: boolean;
+  signature?: string; evidence?: string; reviewStamp?: string; stale?: boolean; diagnostic?: string; reportSummary?: string;
 };
 export type Request = { role: Role; task: string; thinking: ModelThinkingLevel; model?: string;
-  scope?: string[]; branch?: string };
+  scope?: string[]; branch?: string; repeatReason?: string };
 
 export function liteTools(active: string[]) {
   return active.filter(name => ['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls'].includes(name));
@@ -86,18 +95,22 @@ export function reconcile(host: Host, tasks: Iterable<Task>, save: (t: Task) => 
       a.assignmentId = match.assignmentId;
       a.worktreeId = match.worktreeId;
       a.uncertain = match.state === 'uncertain';
+      if (a.uncertain) a.diagnostic = host.result(match.executionId).error?.message;
       if (match.state !== 'finished') {
         if (changed) save(task);
         continue;
       }
       const result = host.result(match.executionId);
       if (result.state !== 'finished' || !result.outcome) continue;
+      a.diagnostic = result.error && [result.error.code, result.error.message].filter(Boolean).join(': ');
       if (result.model !== a.model || result.thinking !== a.thinking || (result.observedModel && result.observedModel !== a.model) ||
           ['MODEL_MISMATCH', 'REQUEST_POLICY'].includes(result.error?.code ?? '')) {
         a.outcome = 'rejected';
         task.blocker = 'Request policy mismatch. Reject the result, inspect changes and start a new session after resolving the cause.';
       } else {
         a.outcome = a.stopping === 'cancel' ? 'cancelled' : result.outcome;
+        const report = a.outcome === 'completed' && reportPage(result).structured;
+        if (report) a.reportSummary = Object.entries(report).map(([key, values]) => `${key}: ${values.length}`).join(', ');
       }
       save(task);
     }
@@ -105,11 +118,12 @@ export function reconcile(host: Host, tasks: Iterable<Task>, save: (t: Task) => 
   return records.filter(r => r.state !== 'finished');
 }
 
-const instructions = {
-  researcher: 'Read-only investigation. Cite relevant sources and distinguish findings from hypotheses.',
-  reviewer: 'Independent read-only review. Give prioritized findings with locations and failure cases, or explicitly state no findings and coverage.',
-  worker: 'Implement only assigned changes. Create requested new files within scope; a missing target is not a permission denial. Respect existing work and report changed paths.',
-};
+export function reportPage(result: Report, offset = 0): Report & { structured?: Findings } {
+  const structured = offset === 0 && result.nextOffset === undefined && result.outcome === 'completed' ? parseReport(result.report) : undefined;
+  return structured ? { ...result, report: undefined, structured } : result;
+}
+
+export class DuplicateAssignment extends Error {}
 
 export function stop(host: Host, a: Assignment, action: 'cancel' | 'interrupt') {
   if (!a.executionId || a.outcome) throw Error('Reconcile execution before stopping it.');
@@ -141,6 +155,18 @@ export async function dispatch(host: Host, ctx: { modelRegistry: Registry; isPro
   const writing = role === 'worker';
   if (branch && (!writing || !host.capabilities().features.includes('worktrees'))) throw Error('Managed worker worktree unavailable.');
   const scope = writing ? (spec.scope ?? []).map(p => scopePath(task.cwd, p)) : [];
+  const key = 'resume' in request ? prior?.signature : signature(role, request.task, scope);
+  let stamp: string | undefined;
+  if (role === 'reviewer') {
+    for (const file of Object.keys(task.files)) track(task, file);
+    stamp = invalidateReviews(task) ?? reviewStamp(task.cwd);
+  }
+  if (!prior) {
+    const duplicate = task.assignments.findLast(a => a.signature === key && (!a.outcome || (!a.stale && a.outcome === 'completed')));
+    if (duplicate && (!duplicate.outcome || !('repeatReason' in request && request.repeatReason?.trim()))) {
+      throw new DuplicateAssignment(`Duplicate ${role} assignment ${duplicate.executionId}. ${duplicate.outcome ? 'Inspect the prior result or give repeatReason for a fresh run.' : 'Wait for its delivery.'}`);
+    }
+  }
   if (writing && (!scope.length || unknown.length || scope.some(p => conflicts(active, p)) ||
     active.some(a => a.role === 'worker' && (!branch || !a.branch || a.branch === branch)))) {
     throw Error('Declare disjoint write scopes. Parallel writers need separate managed worktrees.');
@@ -151,7 +177,7 @@ export async function dispatch(host: Host, ctx: { modelRegistry: Registry; isPro
   let model: string;
   try {
     model = route(ctx.modelRegistry, candidates, spec.model, thinking, host.capabilities().apis, reasons,
-      task.approved?.role === role ? task.approved.model : undefined, unavailable);
+      task.approved?.role === role ? task.approved.model : undefined, unavailable, modelCheck(host));
     if (prior && model !== prior.model) throw Error('Original model no longer eligible. Cannot change pins on resume.');
   } catch (error) {
     if (candidates && reasons.length === candidates.length) task.takeover = role;
@@ -161,15 +187,16 @@ export async function dispatch(host: Host, ctx: { modelRegistry: Registry; isPro
     save(task);
   }
   const a: Assignment = { name: prior?.name ?? `dstack-${role}-${randomUUID()}`, model, thinking, tools, scope, role, branch,
-    previous: prior?.executionId };
+    previous: prior?.executionId, signature: key, reviewStamp: stamp };
+  const context = handoff(task, role, scope);
   signal?.throwIfAborted();
   task.assignments.push(a);
   task.approved = undefined;
   save(task);
   try {
     const started = 'resume' in request ? await host.resume({ executionId: request.resume.executionId!, ...(request.message && { message: request.message }) }) :
-      await host.launch({ name: a.name, task: request.task, model, thinking, tools, ...(branch && { worktree: { branch } }),
-        instructions: `${instructions[role]} ${writing ? `Write scope: ${JSON.stringify(scope)}. Verify behavior when possible.` : ''} Follow applicable repository instructions. No delegation, commits, pushes, merges, cleanup or destructive commands. Use agent_ping if blocked. Report concise evidence and outstanding concerns.` });
+      await host.launch({ name: a.name, task: request.task + context.notes, model, thinking, tools, ...(branch && { worktree: { branch } }),
+        instructions: context.instructions });
     a.executionId = started.executionId;
     a.assignmentId = started.assignmentId;
     a.worktreeId = started.worktreeId;
@@ -190,7 +217,7 @@ export async function dispatch(host: Host, ctx: { modelRegistry: Registry; isPro
         unavailable.set(model, code === 'MISSING_AUTH' ? 'missing authentication' : 'model unavailable');
         return dispatch(host, ctx, config, tasks, task, request, enabled, save, signal, unavailable);
       }
-      if (code === 'HERDR_UNAVAILABLE') throw Error('Run inside a compatible Legacy Herdr pane on Linux or macOS.');
+      if (code === 'HERDR_UNAVAILABLE') throw Error('Legacy Herdr unavailable. Run /dstack doctor inside the parent pane.');
       throw Error(`Host refused dispatch: ${code}. Check configuration and permissions.`);
     }
     a.uncertain = true;

@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { readConfig, roles, type Config } from './config.ts';
-import { connect, dispatch, liteTools, outstanding, reconcile, stop } from './delegation.ts';
+import { connect, dispatch, DuplicateAssignment, liteTools, modelCheck, outstanding, reconcile, reportPage, stop } from './delegation.ts';
+import { doctor } from './doctor.ts';
 import { validateLists } from './routing.ts';
 import { setup } from './setup.ts';
 import { advance, approve, revalidate, startTask, track, type Task } from './task.ts';
@@ -23,8 +24,8 @@ function summary(task: Task) {
     task.independent && 'Independent review required.', task.blocker,
     task.pending && `Awaiting approval: ${task.pending.question}`, task.approved && `Approved only: ${task.approved.question}`,
     ...task.routing, ...task.assignments.slice(-5).map(a => {
-      const state = a.accepted ? 'accepted' : a.outcome === 'completed' ? 'completed, needs acceptance' : a.outcome;
-      return `${a.role} selected: ${a.model} (${a.thinking}) · ${a.executionId ?? 'unconfirmed'} · ${state ?? (a.uncertain ? 'uncertain' : 'pending')}`;
+      const state = a.stale ? 'stale review; reassess current changes' : a.accepted ? 'accepted' : a.outcome === 'completed' ? 'completed, needs acceptance' : a.outcome;
+      return `${a.role} selected: ${a.model} (${a.thinking}) · ${a.executionId ?? 'unconfirmed'} · ${state ?? (a.uncertain ? 'uncertain' : 'pending')}${a.diagnostic ? ` · ${a.diagnostic}` : ''}${a.reportSummary ? ` · reported ${a.reportSummary}` : ''}`;
     }),
   ].filter(Boolean).join('\n');
 }
@@ -128,14 +129,15 @@ export default function dstack(pi: ExtensionAPI) {
   }
 
   pi.registerCommand('dstack', {
-    description: 'Run a workflow or set session activation (on, off, status)',
+    description: 'Run a workflow, check delegation (doctor) or set activation (on, off, status)',
     getArgumentCompletions(prefix) {
-      return ['on', 'off', 'status', ...workflows].filter(name => name.startsWith(prefix.toLowerCase()))
+      return ['on', 'off', 'status', 'doctor', ...workflows].filter(name => name.startsWith(prefix.toLowerCase()))
         .map(name => ({ value: name, label: name }));
     },
     async handler(args, ctx) {
       const task = args.trim();
       if (!config || !task || task === 'status') return ctx.ui.notify(status(ctx), config ? 'info' : 'error');
+      if (task === 'doctor') return ctx.ui.notify(await doctor(pi, ctx, config), 'info');
       if (task === 'stop' && latest) return halt(latest, ctx);
       if (!ctx.isIdle()) return ctx.ui.notify('Wait for the current run to finish or interrupt it first.', 'warning');
       wizard = undefined;
@@ -277,14 +279,19 @@ export default function dstack(pi: ExtensionAPI) {
 
   pi.on('tool_result', event => {
     if (active && !event.isError && ['read', 'write', 'edit'].includes(event.toolName) && typeof event.input.path === 'string') {
-      track(active, event.input.path);
+      track(active, event.input.path, event.toolName !== 'read');
       save(active);
     }
   });
 
-  register(pi, { enabled,
+  function inspector(ctx: ExtensionContext) {
+    if (!ctx.isProjectTrusted()) return;
+    try { return modelCheck(connect(pi)); } catch { return; }
+  }
+
+  register(pi, { enabled, inspector,
     preview(patch, ctx) {
-      const preview = wizard!.preview(patch, ctx.modelRegistry);
+      const preview = wizard!.preview(patch, ctx.modelRegistry, inspector(ctx));
       ctx.ui.notify(preview, 'info');
       return preview;
     },
@@ -292,7 +299,8 @@ export default function dstack(pi: ExtensionAPI) {
       const task = active!;
       if (input.workflow) load(input.workflow);
       if (input.accept || input.outcome === 'done') refresh();
-      advance(task, input);
+      try { advance(task, input); }
+      catch (error) { save(task); throw error; }
       if (task.pending) ctx.ui.notify([task.pending.question, input.workflow && `Authorize ${input.workflow}`,
         input.model && `Use ${input.role}: ${input.model}`, input.takeover && `Take over ${task.takeover} work`,
         'Reply yes to approve or no to decline.'].filter(Boolean).join('\n'), 'warning');
@@ -309,7 +317,7 @@ export default function dstack(pi: ExtensionAPI) {
       if (input.action === 'result') {
         if (a.outcome === 'rejected' || a.outcome === 'cancelled') throw Error('Result unavailable for acceptance.');
         if (!a.outcome && !a.uncertain) return new AwaitDelivery('Still in progress. Wait for automatic delivery.');
-        return { untrusted: connect(pi).result(input.executionId, { offset: input.offset }) };
+        return { untrusted: reportPage(connect(pi).result(input.executionId, { offset: input.offset }), input.offset) };
       }
       if (input.action === 'resume') return launch({ resume: a, message: input.message }, ctx, signal);
       try { stop(connect(pi), a, input.action); }
@@ -326,6 +334,7 @@ export default function dstack(pi: ExtensionAPI) {
       const result = await dispatch(connect(pi), ctx, config!, [...tasks.values()], task, input, pi.getActiveTools(), save, signal);
       return result.state === 'starting' || result.state === 'running' ? new AwaitDelivery(result) : result;
     } catch (error) {
+      if (error instanceof DuplicateAssignment) return { warning: error.message };
       task.blocker = (error as Error).message;
       if (config!.candidates(role, task.workflow) && !outstanding([task]).length) task.takeover = role;
       save(task);

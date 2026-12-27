@@ -75,11 +75,16 @@ test(`Pi dispatches a pinned review to ${reviewer} with the active coding tools 
     const event = { choices: [{ index: 0, delta, finish_reason: name ? 'tool_calls' : 'stop' }] };
     return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
   });
+  await session.prompt('/dstack doctor');
+  assert.equal(calls, 0);
+  assert.equal(existsSync(join(root, 'child.json')), false);
   await session.prompt('/dstack review fixture with independent review');
   await until(() => calls >= 3 && !session.isStreaming, () => ({ calls, errors, results, task: task() }));
   assert.deepEqual(errors, []);
   assert.equal(task()?.outcome, 'done', JSON.stringify({ results, task: task() }));
   assert.equal(task()?.assignments[0]?.accepted, true);
+  if (!haiku) assert.match(task()?.assignments[0]?.reportSummary ?? '', /verification: 1/);
+  else assert.equal(task()?.assignments[0]?.reportSummary, undefined);
   assert.match(task()!.routing.join(), /missing: not in catalog/);
   const child = JSON.parse(readFileSync(join(root, 'child.json'), 'utf8'));
   assert.equal(child.url, haiku ? 'https://api.copilot.invalid/v1/messages?beta=true' : 'https://fixture.invalid/v1/chat/completions');

@@ -23,6 +23,7 @@ pi -e ./src/extension.ts
 /dstack review the authentication changes
 /dstack fix a timeout and add a regression test
 /dstack status
+/dstack doctor
 /dstack on
 /dstack off
 ```
@@ -42,6 +43,8 @@ The starting workflow is not a permission level. For example, `/dstack plan and 
 **Pi controls tool access.** All workflows and `/setup-dstack` keep your Pi tools, including extensions such as Hindsight. Read-only instructions, approval prompts and worker scopes guide the model; they do not prevent shell commands or file changes. Disable tools in Pi if you need to restrict access.
 
 ## Configure
+
+Run `/dstack doctor` for a local check of Pi, active coding tools, Legacy Herdr connectivity, required binaries, configured authentication, APIs and supported thinking levels. It launches no child and makes no provider requests. With Lite 0.6.0 or newer, setup previews, `dstack_catalog` and dispatch use the host’s actual model checks. Older hosts can still delegate, but exact effort compatibility is unverified until launch.
 
 Run `/setup-dstack` for guided setup with the current parent. It can inspect catalog metadata, not credentials. The parent can recommend economical, balanced, quality-first or custom lists. Review the before/after settings, request adjustments or type `cancel`. Only a direct `yes` or `continue` after a preview saves it. Setup refuses to overwrite settings changed since the preview began.
 
@@ -64,20 +67,30 @@ Lists contain one to three unique exact IDs. A short ID must be unambiguous. Rol
 
 ## Optional delegation on Linux and macOS
 
-Install [pi-herdr-agents-lite](https://github.com/Mrsmithz/pi-herdr-agents-lite) separately (`pi install npm:pi-herdr-agents-lite@0.5.0`). Run Pi inside a trusted Legacy Herdr pane (tested with 0.9.5). macOS support is experimental and requires Lite 0.2.0 or later. Lite 0.2.0 supports `openai-completions` and `openai-codex-responses`. For `github-copilot/gpt-6-luna` and other `openai-responses` models, use Lite 0.3.0 or later. Choose an explicit supported effort such as `low` for Copilot GPT-6-Luna. For `github-copilot/claude-haiku-5.5` (`anthropic-messages`), use Lite 0.5.0 or later and `/reload`. Choose `low` rather than `minimal`: Pi maps `minimal` to `low`, which cannot preserve the requested effort. Herdr Core is not supported. An unavailable host blocks delegation, not unrelated direct work.
+Install [pi-herdr-agents-lite](https://github.com/Mrsmithz/pi-herdr-agents-lite) separately (`pi install npm:pi-herdr-agents-lite@0.6.0`). Run Pi inside a trusted Legacy Herdr pane (tested with 0.9.5). macOS support is experimental and requires Lite 0.2.0 or later. Lite 0.2.0 supports `openai-completions` and `openai-codex-responses`. For `github-copilot/gpt-6-luna` and other `openai-responses` models, use Lite 0.3.0 or later. Choose an explicit supported effort such as `low` for Copilot GPT-6-Luna. For `github-copilot/claude-haiku-5.5` (`anthropic-messages`), use Lite 0.5.0 or later and `/reload`. Choose `low` rather than `minimal`: Pi maps `minimal` to `low`, which cannot preserve the requested effort. Herdr Core is not supported. An unavailable host blocks delegation, not unrelated direct work.
 
 - `dstack_delegate` requests an exact physical model and supported thinking level. Every role gets all active Pi tools that Lite supports: `read`, `write`, `edit`, `bash`, `grep`, `find` and `ls`. As of dstack 0.2.0, shell access needs no separate opt-in. Researchers and reviewers are instructed not to modify files. Workers declare write scopes; parallel writers require disjoint scopes and separate managed branches.
 - Lite 0.4.2 adds `agent_ping` and `agent_notify`, but does not load parent extensions. For example, the parent can search Hindsight and pass relevant findings to a child, but the child cannot call Hindsight directly.
 - Pending, running and uncertain executions retain capacity and write ownership. `dstack_control` retrieves paged results, interrupts, cancels or explicitly resumes the latest eligible execution. A resume rechecks the original permissions and model. A model or request-policy mismatch rejects the result and suspends delegation for the session.
 - Dispatching a batch of assignments pauses the parent until Lite delivers a report. No polling is needed. If the same batch includes other work, Pi can continue that turn. The parent inspects evidence before acceptance and verifies integrated changes. Use Lite for pane monitoring and explicitly authorized worktree removal.
 
+### Assignment evidence and recovery
+
+- Handoffs include bounded progress, outstanding checks, recent file references and parent-inspected evidence, not the conversation. Independent reviewers do not receive earlier acceptance evidence. The parent still supplies the assignment and constraints.
+- dstack requests JSON arrays for `findings`, `changedFiles`, `verification`, `blockers` and `risks`. Status shows counts for recognized reports. `dstack_control` returns validated fields as `structured` or preserves the original text for plain or paginated reports. Child claims never count as acceptance.
+- Repeating a normalized assignment with the same role and write scope in one task returns a warning instead of launching another child. Inspect completed results first. A justified second run needs `repeatReason`; it cannot override running or uncertain work.
+- After a review starts, a changed tracked file or Git snapshot invalidates that review. Ask for a fresh review before `done`. Git checks include HEAD, staged changes, dirty and non-ignored untracked files. Large files use metadata above 4 MiB. Outside Git, explicitly track relevant paths with `dstack_step.files`; unseen external changes and ignored files still need manual inspection.
+- Inspect execution errors for the failing stage. Do not relaunch uncertain work. If an ordinary pane remained open after successful execution, `/lite-panes` lists retained panes and `/lite-panes close <executionId>` rechecks ownership and idleness before closing.
+
 ## Verify
 
 ```sh
 corepack pnpm check
 corepack pnpm test
+# Repeat just the scripted SDK prompt and handoff measurements
+corepack pnpm bench:prompts
 # Optional: Linux or macOS, Legacy Herdr and a local Lite installation
 DSTACK_TEST_HOST=/absolute/path/to/pi-herdr-agents-lite corepack pnpm test:herdr
 ```
 
-The default tests use temporary directories, the Pi SDK and fake providers. The integration test uses a private Herdr server and scripted parent and child providers. Linux also uses an isolated network namespace. macOS runs without OS-level network isolation because `sandbox-exec` blocks process identification. Neither suite requires real credentials.
+The benchmark reports dstack’s guidance, task summary and tool schemas in a scripted Pi request, plus a separate handoff fixture excluding the assignment. Token estimates use four characters per token, not provider billing. The default tests use temporary directories, the Pi SDK and fake providers. The integration test uses a private Herdr server and scripted parent and child providers. Linux also uses an isolated network namespace. macOS runs without OS-level network isolation because `sandbox-exec` blocks process identification. Neither suite requires real credentials.
