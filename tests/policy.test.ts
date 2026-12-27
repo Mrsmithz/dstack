@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parseConfig } from '../src/config.ts';
-import { conflicts, connect, dispatch, outstanding, reconcile, scopePath, stop, type Host, type Request } from '../src/delegation.ts';
+import { doctor } from '../src/doctor.ts';
+import { conflicts, connect, dispatch, outstanding, reconcile, reportPage, scopePath, stop, type Host, type Request } from '../src/delegation.ts';
 import { catalog, route, validateLists, type Registry } from '../src/routing.ts';
 import { setup } from '../src/setup.ts';
-import { advance, approve, startTask } from '../src/task.ts';
+import { advance, approve, startTask, track } from '../src/task.ts';
 
 function model(id: string, provider = 'fixture', api = 'openai-completions'): ReturnType<Registry['getAll']>[number] {
   return { provider, id, api, name: id, baseUrl: 'https://fixture.invalid', reasoning: false,
@@ -141,6 +143,69 @@ function fixture(settings = config) {
     { isProjectTrusted: () => true, modelRegistry: registry }, settings, [task], task, request, enabled, () => {});
   return { host, records, stops, task, launches, run };
 }
+
+test('doctor, catalog, setup and dispatch use the same host checks without authentication requests', async () => {
+  const { host, launches, run } = fixture();
+  const pi = { getActiveTools: () => ['read', 'other'], events: { on: () => () => {}, emit(_name: string, data: unknown) {
+    (data as { respond(r: { api: Host }): void }).respond({ api: host });
+  } } };
+  host.inspectModel = () => ({ error: 'INVALID_ENDPOINT', thinking: [] });
+  host.health = async () => ({ error: 'Missing parent pane', tools: ['read'], missing: ['rg'] });
+  const settings = parseConfig({ models: { roles: { worker: ['locked', 'missing'] }, workflows: { review: ['a'] } } });
+  const status = await doctor(pi, { isProjectTrusted: () => true, modelRegistry: registry }, settings);
+  for (const message of ['Missing parent pane', 'Missing executables: rg', 'missing authentication', 'not in catalog', 'review: fixture/a', 'INVALID_ENDPOINT']) assert.ok(status.includes(message), status);
+  assert.deepEqual(catalog(registry, 'fixture/a', 0, host.inspectModel).models[0]?.thinking, []);
+  assert.match(setup(join(tmpdir(), 'dstack-no-settings-fixture')).preview('{"models":{"roles":{"reviewer":["a"]}}}', registry, host.inspectModel), /INVALID_ENDPOINT/);
+  await assert.rejects(run(review), /INVALID_ENDPOINT/);
+  assert.equal(launches.length, 0);
+});
+
+test('same-task duplicate warnings preserve capacity and structured reports fall back to text', async () => {
+  const { task, host, launches, records, run } = fixture();
+  const first = await run(review);
+  await assert.rejects(run({ ...review, task: '  REVIEW  changes! ', repeatReason: 'again' }), /Duplicate.*Wait/);
+  const report = { findings: ['No findings'], changedFiles: [], verification: ['read source'], blockers: [], risks: [] };
+  Object.assign(records[0]!, { state: 'finished', outcome: 'completed', report: JSON.stringify(report) });
+  await assert.rejects(run(review), /repeatReason/);
+  assert.equal(launches.length, 1);
+  assert.match(launches[0]!.instructions, /changedFiles, verification/);
+  const result = host.result(first.executionId);
+  assert.deepEqual(reportPage(result).structured, report);
+  assert.equal(reportPage(result, 1).structured, undefined);
+  for (const text of ['free text', '{', JSON.stringify({ ...report, risks: [42] })]) {
+    assert.equal(reportPage({ ...result, report: text }).report, text);
+  }
+  advance(task, { accept: first.executionId, evidence: 'Checked files' });
+  await run({ ...review, repeatReason: 'second opinion' });
+  assert.equal(launches.length, 2);
+});
+
+test('a tracked write or external dirty-file edit requires fresh independent review, not reacceptance', async t => {
+  for (const git of [false, true]) {
+    const cwd = mkdtempSync(join(tmpdir(), 'review-'));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    if (git) execFileSync('git', ['init', '-q'], { cwd });
+    const { task, host, run, records } = fixture();
+    task.cwd = cwd;
+    task.independent = true;
+    const file = join(cwd, 'dirty file');
+    writeFileSync(file, 'before');
+    if (!git) track(task, file);
+    const first = await run(review);
+    Object.assign(records[0]!, { state: 'finished', outcome: 'completed' });
+    reconcile(host, [task], () => {});
+    advance(task, { accept: first.executionId, evidence: 'inspected' });
+    writeFileSync(file, 'edited');
+    if (!git) track(task, file, true);
+    assert.throws(() => advance(task, { outcome: 'done', evidence: 'old' }), /stale/);
+    assert.throws(() => advance(task, { accept: first.executionId, evidence: 'old' }), /stale/);
+    const fresh = await run(review);
+    Object.assign(records[1]!, { state: 'finished', outcome: 'completed' });
+    reconcile(host, [task], () => {});
+    advance(task, { accept: fresh.executionId, outcome: 'done', evidence: 'reassessed' });
+    assert.equal(task.outcome, 'done');
+  }
+});
 
 test('capability negotiation fails closed for missing and incompatible hosts', () => {
   const { host } = fixture();

@@ -4,6 +4,7 @@ import type { Config } from './config.ts';
 
 export type Registry = Pick<ExtensionContext['modelRegistry'], 'getAll' | 'hasConfiguredAuth'>;
 type Model = ReturnType<Registry['getAll']>[number];
+export type ModelCheck = (selector: string) => { thinking: ModelThinkingLevel[]; error?: string };
 const full = (m: Model) => `${m.provider}/${m.id}`;
 
 function lookup(all: Model[], name: string) {
@@ -33,20 +34,42 @@ function thinkingLevels(model: Model) {
   return model.api === 'anthropic-messages' ? levels.filter(level => level !== 'minimal') : levels;
 }
 
-export function catalog(registry: Registry, filter = '', offset = 0) {
+function details(model: Model, registry: Registry, inspect?: ModelCheck) {
+  const id = full(model);
+  const check = inspect?.(id);
+  return { model: id, api: model.api, configured: registry.hasConfiguredAuth(model),
+    thinking: check?.thinking ?? thinkingLevels(model), compatibility: check ? check.error ?? 'supported' : 'unverified' };
+}
+
+export function configuredModels(config: Config, registry: Registry, inspect?: ModelCheck) {
+  const all = registry.getAll();
+  const lines: string[] = [];
+  for (const lists of [config.models.roles, config.models.workflows]) {
+    for (const [key, ids] of Object.entries(lists)) {
+      for (const id of ids) {
+        const model = lookup(all, id);
+        if (!model) { lines.push(`${key}: ${id} — not in catalog`); continue; }
+        const info = details(model, registry, inspect);
+        lines.push(`${key}: ${info.model} · ${info.api} · ${info.configured ? 'auth configured' : 'missing authentication'} · ${info.compatibility} · effort: ${info.thinking.join('/') || 'none'}`);
+      }
+    }
+  }
+  return lines;
+}
+
+export function catalog(registry: Registry, filter = '', offset = 0, inspect?: ModelCheck) {
   const models = registry.getAll().filter(m => m.api !== 'pi-virtual' && full(m).includes(filter));
   const configured = models.filter(m => registry.hasConfiguredAuth(m));
   const ordered = [...configured, ...models.filter(m => !registry.hasConfiguredAuth(m))];
   return { total: ordered.length, configured: configured.length, offset,
-    models: ordered.slice(offset, offset + 25).map(m => ({ model: full(m), api: m.api,
-      configured: registry.hasConfiguredAuth(m), thinking: thinkingLevels(m),
+    models: ordered.slice(offset, offset + 25).map(m => ({ ...details(m, registry, inspect),
       ...(m.cost.input > 0 && m.cost.output > 0 && { listedPerMillion: [m.cost.input, m.cost.output] }),
     })) };
 }
 
 export function route(registry: Registry, configured: string[] | undefined, requested: string | undefined,
   thinking: ModelThinkingLevel, apis: readonly string[], reasons: string[], approved?: string,
-  unavailable = new Map<string, string>()) {
+  unavailable = new Map<string, string>(), inspect?: ModelCheck) {
   if (!configured && !requested) throw Error('Choose an economical exact model from dstack_catalog. Unknown cost is not zero.');
   const all = registry.getAll();
   const choices = (configured ?? [requested!]).map(id => ({ id, model: lookup(all, id) }));
@@ -69,7 +92,9 @@ export function route(registry: Registry, configured: string[] | undefined, requ
       const hint = model.api === 'anthropic-messages' ? ' Install pi-herdr-agents-lite 0.5.0 or later and /reload.' : '';
       throw Error(`${selected}: unsupported host API ${model.api}.${hint}`);
     }
-    const levels = thinkingLevels(model);
+    const check = inspect?.(selected);
+    if (check?.error) throw Error(`${selected}: ${check.error}. Check /dstack doctor.`);
+    const levels = check?.thinking ?? thinkingLevels(model);
     if (!levels.includes(thinking)) throw Error(`${selected}: choose a supported thinking level: ${levels.join(', ')}.`);
     return selected;
   }

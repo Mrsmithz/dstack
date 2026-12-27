@@ -3,6 +3,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Role } from './config.ts';
 import { selectWorkflow, type Workflow } from './workflows.ts';
+import { invalidateReviews } from './review.ts';
 import type { Assignment } from './delegation.ts';
 
 export const outcomes = ['done', 'partial', 'blocked', 'failed'] as const;
@@ -29,14 +30,17 @@ function fingerprint(path: string) {
   } catch { return 'unavailable'; }
 }
 
-export function track(task: Task, file: string) {
+export function track(task: Task, file: string, written = false) {
   const path = resolve(task.cwd, file);
-  task.files[path] = fingerprint(path);
+  const value = fingerprint(path);
+  if (value !== task.files[path] && (written || path in task.files)) invalidateReviews(task, true);
+  task.files[path] = value;
 }
 
 export function revalidate(task: Task, cwd: string, policy?: string) {
   if (cwd !== task.cwd) throw Error('Return to the original working directory before resuming.');
   const changed = Object.entries(task.files).filter(([path, value]) => fingerprint(path) !== value);
+  invalidateReviews(task, changed.length > 0);
   const policyChanged = policy !== undefined && policy !== task.policy;
   if (changed.length || policyChanged) {
     for (const [path] of changed) track(task, path);
@@ -71,6 +75,10 @@ export type Step = {
 };
 
 export function advance(task: Task, step: Step) {
+  if (step.accept || step.outcome === 'done') {
+    const changed = Object.entries(task.files).some(([path, value]) => fingerprint(path) !== value);
+    invalidateReviews(task, changed);
+  }
   const draft = structuredClone(task);
   applyStep(draft, step);
   Object.assign(task, draft);
@@ -93,7 +101,9 @@ function applyStep(task: Task, step: Step) {
   if (step.accept) {
     const assignment = task.assignments.find(a => a.executionId === step.accept);
     if (!assignment || assignment.outcome !== 'completed' || !step.evidence?.trim()) throw Error('Inspect completed work and provide acceptance evidence.');
+    if (assignment.stale) throw Error('Review is stale. Request a fresh review of the current changes.');
     assignment.accepted = true;
+    assignment.evidence = step.evidence.trim().slice(0, 180);
   }
   for (const file of step.files ?? []) track(task, file);
   task.progress = step.completed ?? task.progress;
@@ -101,8 +111,11 @@ function applyStep(task: Task, step: Step) {
   if (step.outcome === 'done') {
     if (task.assignments.some(a => a.outcome === 'rejected')) throw Error('Cannot accept rejected execution results.');
     if (!step.evidence?.trim() || task.outstanding.trim() || task.takeover) throw Error('Completion requires evidence and no outstanding checks.');
-    if (task.independent && !task.assignments.some(a => a.role === 'reviewer' && a.accepted)) throw Error('Required independent review is missing.');
-    if (task.assignments.some(a => !a.outcome || (a.outcome === 'completed' && !a.accepted))) throw Error('Resolve and assess outstanding assignments first.');
+    const stale = task.assignments.some(a => a.stale && a.outcome === 'completed');
+    if ((task.independent || stale) && !task.assignments.some(a => a.role === 'reviewer' && a.accepted && !a.stale)) {
+      throw Error(stale ? 'Review is stale. Request a fresh review.' : 'Required independent review is missing.');
+    }
+    if (task.assignments.some(a => !a.outcome || (a.outcome === 'completed' && !a.accepted && !a.stale))) throw Error('Resolve and assess outstanding assignments first.');
   }
   if (step.outcome) {
     task.outcome = step.outcome;

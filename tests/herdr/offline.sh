@@ -2,7 +2,12 @@
 set -euo pipefail
 : "${DSTACK_TEST_HOST:?Set DSTACK_TEST_HOST to the installed pi-herdr-agents-lite package directory}"
 case $(uname -s) in
-  Linux) isolate=(unshare -Urn /usr/bin/env) ;;
+  Linux)
+    isolate=(unshare -Urn /usr/bin/env)
+    if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+      # Ubuntu runners deny unprivileged uid maps. Drop privileges before running any project code.
+      isolate=(sudo -n /usr/bin/unshare --net /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups /usr/bin/env)
+    fi ;;
   Darwin) isolate=(/usr/bin/env) ;;
   *) echo 'Unsupported platform' >&2; exit 1 ;;
 esac
