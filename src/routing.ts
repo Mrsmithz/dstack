@@ -27,13 +27,19 @@ export function validateLists(config: Config, registry: Registry) {
   }
 }
 
+function thinkingLevels(model: Model) {
+  const levels = getSupportedThinkingLevels(model);
+  // Pi advertises minimal but maps it to low for adaptive Anthropic models.
+  return model.api === 'anthropic-messages' ? levels.filter(level => level !== 'minimal') : levels;
+}
+
 export function catalog(registry: Registry, filter = '', offset = 0) {
   const models = registry.getAll().filter(m => m.api !== 'pi-virtual' && full(m).includes(filter));
   const configured = models.filter(m => registry.hasConfiguredAuth(m));
   const ordered = [...configured, ...models.filter(m => !registry.hasConfiguredAuth(m))];
   return { total: ordered.length, configured: configured.length, offset,
     models: ordered.slice(offset, offset + 25).map(m => ({ model: full(m), api: m.api,
-      configured: registry.hasConfiguredAuth(m), thinking: getSupportedThinkingLevels(m),
+      configured: registry.hasConfiguredAuth(m), thinking: thinkingLevels(m),
       ...(m.cost.input > 0 && m.cost.output > 0 && { listedPerMillion: [m.cost.input, m.cost.output] }),
     })) };
 }
@@ -59,8 +65,12 @@ export function route(registry: Registry, configured: string[] | undefined, requ
       if (approved !== full(target)) throw Error(`Approval required to move beyond ${selected} to ${full(target)}.`);
       continue;
     }
-    if (!apis.includes(model.api)) throw Error(`${selected}: unsupported host API.`);
-    if (!getSupportedThinkingLevels(model).includes(thinking)) throw Error(`${selected}: choose a supported thinking level.`);
+    if (!apis.includes(model.api)) {
+      const hint = model.api === 'anthropic-messages' ? ' Install pi-herdr-agents-lite 0.5.0 or later and /reload.' : '';
+      throw Error(`${selected}: unsupported host API ${model.api}.${hint}`);
+    }
+    const levels = thinkingLevels(model);
+    if (!levels.includes(thinking)) throw Error(`${selected}: choose a supported thinking level: ${levels.join(', ')}.`);
     return selected;
   }
   throw Error('No eligible model. Check authentication or /setup-dstack.');

@@ -23,7 +23,10 @@ async function until(check: () => boolean, state: () => unknown) {
   assert.fail(JSON.stringify(state()));
 }
 
-test('Pi dispatches a pinned review with the active coding tools to Lite, then accepts its delivered evidence once', async t => {
+const haiku = process.env.DSTACK_TEST_CHILD === 'github-copilot/claude-haiku-5.5';
+const reviewer = haiku ? 'github-copilot/claude-haiku-5.5' : 'fixture/child';
+
+test(`Pi dispatches a pinned review to ${reviewer} with the active coding tools and accepts delivery once`, async t => {
   const server = spawn('herdr', ['server'], { cwd, stdio: 'ignore', env: {
     ...process.env, NODE_OPTIONS: `--import=${new URL('provider.ts', import.meta.url).href}`,
   } });
@@ -37,7 +40,11 @@ test('Pi dispatches a pinned review with the active coding tools to Lite, then a
     contextWindow: 65536, maxTokens: 1024, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
   writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { fixture: { baseUrl: model.baseUrl,
     apiKey: 'synthetic-key', api: model.api, models: [model, { ...model, id: 'child', name: 'Child' }] } } }));
-  writeFileSync(join(agentDir, 'dstack/config.json'), JSON.stringify({ models: { roles: { reviewer: ['missing', 'fixture/child'] } } }));
+  if (haiku) writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({ 'github-copilot': {
+    type: 'oauth', access: 'synthetic;proxy-ep=proxy.copilot.invalid;', refresh: 'fixture',
+    expires: Date.now() + 3600000, availableModelIds: ['claude-haiku-5.5'],
+  } }), { mode: 0o600 });
+  writeFileSync(join(agentDir, 'dstack/config.json'), JSON.stringify({ models: { roles: { reviewer: ['missing', reviewer] } } }));
   const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } }, { projectTrusted: true });
   const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noSkills: true, noPromptTemplates: true,
     noThemes: true, noContextFiles: true, additionalExtensionPaths: [process.env.DSTACK_TEST_PACKAGE ?? join(process.cwd(), 'src/extension.ts'), process.env.DSTACK_TEST_HOST!] });
@@ -75,8 +82,8 @@ test('Pi dispatches a pinned review with the active coding tools to Lite, then a
   assert.equal(task()?.assignments[0]?.accepted, true);
   assert.match(task()!.routing.join(), /missing: not in catalog/);
   const child = JSON.parse(readFileSync(join(root, 'child.json'), 'utf8'));
-  assert.equal(child.url, 'https://fixture.invalid/v1/chat/completions');
-  assert.equal(child.model, 'child');
+  assert.equal(child.url, haiku ? 'https://api.copilot.invalid/v1/messages?beta=true' : 'https://fixture.invalid/v1/chat/completions');
+  assert.equal(child.model, haiku ? 'claude-haiku-5.5' : 'child');
   assert.equal(child.thinking, 'medium');
   for (const tool of ['read', 'write', 'edit', 'bash']) assert.ok(child.tools.includes(tool), tool);
   await session.reload();
