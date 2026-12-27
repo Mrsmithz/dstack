@@ -33,11 +33,11 @@ pi -e ./src/extension.ts
 
 During a task Pi receives the [baseline](principles/baseline.md) and only the current [workflow](workflows/). The parent uses `dstack_step` to transition, record milestones, request a decision, assess a report or record an outcome. Recorded `done` requires evidence, cleared outstanding checks, assessed child work and any required independent review. Simple tasks can finish with a short answer. The extension does not judge the truth of evidence or rewrite the model’s prose.
 
-- Answer a pending decision with `yes` or `continue` to approve, or `no` to decline. An answer applies to one proposal. A workflow transition alone cannot grant additional tool permissions.
+- Answer a pending decision with `yes` or `continue` to approve, or `no` to decline. An answer applies to one proposal. A workflow transition does not expand the task you authorized.
 - `retry` resumes a paused task. To revisit an earlier checkpoint on the current Pi branch, use `/dstack resume <exact original task text>`. Checkpoints include the objective, workflow, approvals, progress, outstanding checks and assignment references. Changes to tracked files, routing or Pi tools trigger reassessment. The parent must still check assumptions outside those snapshots.
 - `stop` requests cancellation and preserves changes. Escape interrupts the run and requests interruption of outstanding work. Neither proves the child has exited. No automatic retry, merge, rollback or worktree cleanup.
 
-Investigate, Review and Plan allow `read`, `grep`, `find` and `ls`. Verify and Diagnose also allow `bash`. Change workflows and requests starting with `fix` additionally allow `edit` and `write`. These are Pi tool checks, **not a sandbox**. Shell commands can modify files, and a worker’s declared paths coordinate ownership rather than confining filesystem access. Use only trusted projects and tools.
+**Pi controls tool access.** All workflows and `/setup-dstack` keep your Pi tools, including extensions such as Hindsight. Read-only instructions, approval prompts and worker scopes guide the model; they do not prevent shell commands or file changes. Disable tools in Pi if you need to restrict access.
 
 ## Configure
 
@@ -64,7 +64,8 @@ Lists contain one to three unique exact IDs. A short ID must be unambiguous. Rol
 
 Install [pi-herdr-agents-lite](https://github.com/Mrsmithz/pi-herdr-agents-lite) separately (`pi install npm:pi-herdr-agents-lite@0.4.2`). Run Pi inside a trusted Legacy Herdr pane (tested with 0.9.5). macOS support is experimental and requires Lite 0.2.0 or later. Lite 0.2.0 supports `openai-completions` and `openai-codex-responses`. For `github-copilot/gpt-6-luna` and other `openai-responses` models, use Lite 0.3.0 or later. Choose an explicit supported effort such as `low` for Copilot GPT-6-Luna. Herdr Core is not supported. An unavailable host blocks delegation, not unrelated direct work.
 
-- `dstack_delegate` requests an exact physical model, supported thinking level and explicit enabled Pi tools. Researchers and reviewers have no write or shell tools. Workers declare their write scope and must request shell access separately. Parallel writers require disjoint scopes and separate managed branches.
+- `dstack_delegate` requests an exact physical model and supported thinking level. Every role gets all active Pi tools that Lite supports: `read`, `write`, `edit`, `bash`, `grep`, `find` and `ls`. As of dstack 0.2.0, shell access needs no separate opt-in. Researchers and reviewers are instructed not to modify files. Workers declare write scopes; parallel writers require disjoint scopes and separate managed branches.
+- Lite 0.4.2 adds `agent_ping` and `agent_notify`, but does not load parent extensions. For example, the parent can search Hindsight and pass relevant findings to a child, but the child cannot call Hindsight directly.
 - Pending, running and uncertain executions retain capacity and write ownership. `dstack_control` retrieves paged results, interrupts, cancels or explicitly resumes the latest eligible execution. A resume rechecks the original permissions and model. A model or request-policy mismatch rejects the result and suspends delegation for the session.
 - Dispatching a batch of assignments pauses the parent until Lite delivers a report. No polling is needed. If the same batch includes other work, Pi can continue that turn. The parent inspects evidence before acceptance and verifies integrated changes. Use Lite for pane monitoring and explicitly authorized worktree removal.
 

@@ -7,7 +7,7 @@ import { parseConfig } from '../src/config.ts';
 import { conflicts, connect, dispatch, outstanding, reconcile, scopePath, stop, type Host, type Request } from '../src/delegation.ts';
 import { catalog, route, validateLists, type Registry } from '../src/routing.ts';
 import { setup } from '../src/setup.ts';
-import { advance, approve, permits, startTask } from '../src/task.ts';
+import { advance, approve, startTask } from '../src/task.ts';
 
 function model(id: string, provider = 'fixture', api = 'openai-completions'): ReturnType<Registry['getAll']>[number] {
   return { provider, id, api, name: id, baseUrl: 'https://fixture.invalid', reasoning: false,
@@ -78,12 +78,12 @@ test('approval is scoped and completion needs evidence and required independent 
   const task = startTask('review changes', process.cwd());
   assert.throws(() => advance(task, { workflow: 'implement' }), /approval/);
   advance(task, { approval: 'Make the fix?', workflow: 'implement' });
-  assert.equal(permits(task, 'write'), false);
+  assert.equal(task.scope, 'review');
   approve(task);
-  assert.equal(permits(task, 'write'), true);
+  assert.equal(task.scope, 'implement');
   assert.throws(() => approve(task));
   advance(task, { workflow: 'verify', outstanding: 'smoke test' });
-  assert.equal(permits(task, 'write'), false);
+  assert.equal(task.workflow, 'verify');
   assert.throws(() => advance(task, { outcome: 'done', evidence: 'compile OK' }), /outstanding/);
   advance(task, { outstanding: '' });
   assert.throws(() => advance(task, { outcome: 'done', evidence: ' ' }), /evidence/);
@@ -137,16 +137,16 @@ test('capability negotiation fails closed for missing and incompatible hosts', (
   assert.throws(() => connect({ events: { ...pi.events, emit() {} } }), /Install/);
 });
 
-test('fallback only on confirmed non-start, no shell for reviewers, no implicit acceptance or double release', async () => {
+test('fallback only on confirmed non-start, active Pi tools for reviewers, no implicit acceptance or double release', async () => {
   const { host, task, run, records, launches } = fixture();
   const launch = host.launch;
   host.launch = async spec => {
     if (spec.model === 'fixture/a') throw Object.assign(Error('secret'), { code: 'MISSING_AUTH' });
     return launch(spec);
   };
-  const child = await run({ ...review, shell: true });
+  const child = await run(review);
   assert.equal(child.model, 'fixture/b');
-  assert.deepEqual(launches[0]?.tools, ['read', 'grep', 'find', 'ls']);
+  assert.deepEqual(launches[0]?.tools, tools);
   assert.deepEqual(task.routing, ['reviewer: a: missing authentication']);
   assert.equal(task.assignments.length, 1);
   Object.assign(records[0]!, { state: 'finished', outcome: 'completed' });
@@ -173,14 +173,16 @@ test('reserves before dispatch, and neither cancellation nor uncertain dispatch 
   await assert.rejects(disabled.run(review), /disabled/);
 });
 
-test('worker instructions match the shell permission actually granted', async () => {
-  for (const shell of [false, true]) {
-    const { run, launches } = fixture();
-    await run({ ...worker, shell });
-    const launch = launches[0]!;
-    assert.equal(launch.tools.includes('bash'), shell);
-    assert.equal(launch.instructions.includes('parent runs tests'), !shell);
+test('all roles inherit active Lite tools without requiring read, write or shell opt-in', async () => {
+  for (const request of [worker, review, { ...review, role: 'researcher' as const, model: 'fixture/a' }]) {
+    const { run, launches, task } = fixture();
+    task.workflow = 'plan';
+    await run(request, ['bash', 'hindsight_search_knowledge_pages', 'edit']);
+    assert.deepEqual(launches[0]?.tools, ['bash', 'edit']);
   }
+  const { run, launches } = fixture();
+  await run(review, []);
+  assert.deepEqual(launches[0]?.tools, []);
 });
 
 test('parallel writers require independent worktrees, scopes and retained ownership through stop', async () => {
@@ -206,7 +208,10 @@ test('interrupt permits explicit resume once, preserving permissions, mismatch r
   const prior = task.assignments[0]!;
   stop(host, prior, 'interrupt');
   Object.assign(records[0]!, { state: 'finished', outcome: 'interrupted' });
-  await assert.rejects(run({ resume: prior }, ['read']), /disabled/);
+  const resume = host.resume;
+  host.resume = async () => { throw Object.assign(Error(), { code: 'TOOL_DENIED' }); };
+  await assert.rejects(run({ resume: prior }, ['read']), /Host refused dispatch: TOOL_DENIED/);
+  host.resume = resume;
   await run({ resume: prior });
   await assert.rejects(run({ resume: prior }), /eligible/);
   Object.assign(records[1]!, { state: 'finished', outcome: 'completed', observedModel: 'fixture/c' });

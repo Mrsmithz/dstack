@@ -26,20 +26,6 @@ const levels: Record<Workflow, number> = {
   investigate: 0, plan: 0, review: 0, verify: 1, diagnose: 1, implement: 2, optimize: 2, refactor: 2,
 };
 
-export function verificationHint(task: Task) {
-  if (levels[task.scope] >= levels.verify && levels[task.workflow] < levels.verify && !task.pending && !task.outcome && !task.takeover) {
-    return 'For authorized tests, call dstack_step with workflow "verify" before bash. No new approval needed.';
-  }
-}
-
-export function permits(task: Task, tool: string) {
-  if (task.pending || task.outcome || task.takeover) return false;
-  if (['read', 'grep', 'ls', 'find'].includes(tool)) return true;
-  const level = task.workflow === 'diagnose' && task.scope === 'implement' ? 2 : levels[task.workflow];
-  if (tool === 'bash') return level >= 1;
-  return level === 2 && (tool === 'edit' || tool === 'write');
-}
-
 function fingerprint(path: string) {
   try {
     const stat = statSync(path);
