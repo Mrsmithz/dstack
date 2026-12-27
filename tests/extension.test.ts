@@ -28,7 +28,7 @@ test('Pi loads dstack, scopes a real tool call and switches modes without extra 
   } } }));
   const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } }, { projectTrusted: true });
   const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noSkills: true, noThemes: true,
-    noContextFiles: true, noPromptTemplates: true, additionalExtensionPaths: [process.cwd()] });
+    noContextFiles: true, noPromptTemplates: true, additionalExtensionPaths: [process.env.DSTACK_TEST_PACKAGE ?? `${process.cwd()}/src/extension.ts`] });
   await loader.reload();
   assert.deepEqual(loader.getExtensions().errors, []);
   const { session } = await createAgentSession({ cwd, agentDir, settingsManager, model: { ...model, input: ['text'] },
@@ -98,6 +98,13 @@ test('Pi loads dstack, scopes a real tool call and switches modes without extra 
   assert.match(prompts.at(-2)!, /## Implement/);
   assert.match(verify, /## Verify/);
   assert.doesNotMatch(verify, /## Implement|## Diagnose/);
+  calls.push(['dstack_step', { workflow: 'review' }], ['bash', { command: 'echo denied' }], ['dstack_step', { workflow: 'verify' }]);
+  assert.match(await send('/dstack implement with an independent dstack reviewer', 4), /## Verify/);
+  assert.match(prompts.at(-2)!, /Independent review required/);
+  assert.match(toolResults.at(-2)!, /review does not permit bash.*workflow "verify"/);
+  calls.push(['bash', { command: 'echo denied' }]);
+  await send('/dstack review only', 2);
+  assert.doesNotMatch(toolResults.at(-1)!, /No new approval/);
   calls.push(['dstack_step', { workflow: 'implement' }]);
   assert.match(await send('/dstack review scope', 2), /## Review/);
   assert.match(toolResults.at(-1)!, /requires developer approval/);

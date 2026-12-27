@@ -173,6 +173,16 @@ test('reserves before dispatch, and neither cancellation nor uncertain dispatch 
   await assert.rejects(disabled.run(review), /disabled/);
 });
 
+test('worker instructions match the shell permission actually granted', async () => {
+  for (const shell of [false, true]) {
+    const { run, launches } = fixture();
+    await run({ ...worker, shell });
+    const launch = launches[0]!;
+    assert.equal(launch.tools.includes('bash'), shell);
+    assert.equal(launch.instructions.includes('parent runs tests'), !shell);
+  }
+});
+
 test('parallel writers require independent worktrees, scopes and retained ownership through stop', async () => {
   const { host, task, run, stops, records } = fixture();
   await run(worker);

@@ -104,7 +104,7 @@ export function reconcile(host: Host, tasks: Iterable<Task>, save: (t: Task) => 
 const instructions = {
   researcher: 'Read-only investigation. Cite relevant sources and distinguish findings from hypotheses.',
   reviewer: 'Independent read-only review. Give prioritized findings with locations and failure cases, or explicitly state no findings and coverage.',
-  worker: 'Implement only assigned changes. Respect existing work. Verify behavior and report changed paths.',
+  worker: 'Implement only assigned changes. Create requested new files within scope; a missing target is not a permission denial. Respect existing work and report changed paths.',
 };
 
 export function stop(host: Host, a: Assignment, action: 'cancel' | 'interrupt') {
@@ -170,7 +170,7 @@ export async function dispatch(host: Host, ctx: { modelRegistry: Registry; isPro
   try {
     const started = 'resume' in request ? await host.resume({ executionId: request.resume.executionId!, ...(request.message && { message: request.message }) }) :
       await host.launch({ name: a.name, task: request.task, model, thinking, tools, ...(branch && { worktree: { branch } }),
-        instructions: `${instructions[role]} ${writing ? `Write scope: ${JSON.stringify(scope)}.` : ''} Follow applicable repository instructions. No delegation, commits, pushes, merges, cleanup or destructive commands. Use agent_ping if blocked. Report concise evidence and outstanding concerns.` });
+        instructions: `${instructions[role]} ${writing ? `Write scope: ${JSON.stringify(scope)}. ${tools.includes('bash') ? 'Verify behavior.' : 'Inspect your changes. The parent runs tests; no shell is expected.'}` : ''} Follow applicable repository instructions. No delegation, commits, pushes, merges, cleanup or destructive commands. Use agent_ping if blocked. Report concise evidence and outstanding concerns.` });
     a.executionId = started.executionId;
     a.assignmentId = started.assignmentId;
     a.worktreeId = started.worktreeId;
