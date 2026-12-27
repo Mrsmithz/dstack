@@ -16,10 +16,23 @@ export type Task = {
   files: Record<string, string>; assignments: Assignment[]; routing: string[];
 };
 
+function requiresReview(objective: string) {
+  const review = /\b(?:independent|second[- ]party)\s+(?:dstack\s+)?(?:code\s+)?review(?:er)?\b/gi;
+  for (const match of objective.matchAll(review)) {
+    const before = objective.slice(0, match.index).trimEnd().replace(/\s+(?:an?|the)$/i, '');
+    const after = objective.slice(match.index + match[0].length).trimStart();
+    if (/\b(?:not|don't|never|cannot|can't)\b[^.;,!?]*\b(?:skip|without)$/i.test(before)) return true;
+    if (/\b(?:no|skip|without|do not require|don't require)$/i.test(before)) continue;
+    if (/^(?:is\s+not|isn't|not)\s+(?:required|needed|necessary)\b/i.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+
 export function startTask(objective: string, cwd: string): Task {
   return { id: randomUUID(), objective, workflow: selectWorkflow(objective),
     cwd, progress: '', outstanding: '', files: {}, assignments: [], routing: [],
-    independent: /\b(?:independent|second[- ]party)\s+(?:dstack\s+)?(?:code\s+)?review(?:er)?\b/i.test(objective) };
+    independent: requiresReview(objective) };
 }
 
 function fingerprint(path: string) {
@@ -33,8 +46,10 @@ function fingerprint(path: string) {
 export function track(task: Task, file: string, written = false) {
   const path = resolve(task.cwd, file);
   const value = fingerprint(path);
-  if (value !== task.files[path] && (written || path in task.files)) invalidateReviews(task, true);
+  if (value === task.files[path]) return false;
+  if (written || path in task.files) invalidateReviews(task, true);
   task.files[path] = value;
+  return true;
 }
 
 export function revalidate(task: Task, cwd: string, policy?: string) {
