@@ -74,13 +74,25 @@ test('setup preserves unrelated choices, validates before preview and refuses st
   assert.throws(() => scopePath(dir, 'escape/path'), /checkout/);
 });
 
+test('the parent can implement and verify the full request regardless of its opening verb', () => {
+  for (const objective of ['plan and implement a parser', 'please implement a parser', 'diagnose and fix the bug', 'review and fix defects']) {
+    const task = startTask(objective, process.cwd());
+    advance(task, { workflow: 'implement' });
+    assert.equal(task.workflow, 'implement');
+    advance(task, { workflow: 'verify' });
+    assert.equal(task.workflow, 'verify');
+    assert.equal(task.objective, objective);
+    assert.equal(task.pending, undefined);
+  }
+});
+
 test('approval is scoped and completion needs evidence and required independent review', () => {
   const task = startTask('review changes', process.cwd());
-  assert.throws(() => advance(task, { workflow: 'implement' }), /approval/);
   advance(task, { approval: 'Make the fix?', workflow: 'implement' });
-  assert.equal(task.scope, 'review');
+  assert.equal(task.workflow, 'review');
+  assert.throws(() => advance(task, { workflow: 'implement' }), /Paused/);
   approve(task);
-  assert.equal(task.scope, 'implement');
+  assert.equal(task.workflow, 'implement');
   assert.throws(() => approve(task));
   advance(task, { workflow: 'verify', outstanding: 'smoke test' });
   assert.equal(task.workflow, 'verify');
